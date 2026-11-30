@@ -22,6 +22,8 @@ public class SecurityTest {
     }
 
     public static void main(String[] args) throws Exception {
+        checkInvestigationCapacity(1);
+        checkInvestigationCapacity(2);
         SecurityArea area = new SecurityArea(2);
         check(new Client(1, area, 0, fixed(0.049999)).isTerrorist(), "Debajo de 5%");
         check(!new Client(2, area, 0, fixed(0.05)).isTerrorist(), "Limite de 5%");
@@ -77,6 +79,69 @@ public class SecurityTest {
         undetected.start(); undetected.join(1000);
         check(undetected.getStatus() == Client.Status.READY_TO_BOARD,
                 "Terrorista no revisado sigue el flujo del cliente");
-        System.out.println("OK: probabilidad, revision, exclusividad, capacidad y cancelacion");
+        System.out.println("OK: semaforo de 1 y 2 espacios, turnos, cancelacion, probabilidad y revision");
+    }
+
+    private static void checkInvestigationCapacity(int capacity) throws Exception {
+        SecurityArea area = new SecurityArea(2, capacity);
+        Client client = new Client(100, area, 0, fixed(0.01));
+        // Entrada controlada: permite observar el acceso antes de iniciar la salida.
+        area.enter(client);
+        Police first = new Police(100, area, fixed(0), 1, 1, 10000, 1, 100);
+        Police queued = new Police(101, area, fixed(0), 1, 1, 10000, 1, 100);
+        Police replacement = new Police(102, area, fixed(0), 1, 1, 10000, 1, 100);
+        Thread leaving = new Thread(() -> {
+            try { area.finishWaiting(client); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        try {
+            first.start();
+            await(() -> first.getStatus() == (capacity == 1
+                    ? Police.Status.WAITING_FOR_CLIENT : Police.Status.INVESTIGATING));
+            check(area.getInvestigationBufferAgents() == capacity, "Ocupacion real del semaforo");
+            check(area.getCurrentInvestigatingPolice() == first, "Policia ocupa el primer espacio");
+            if (capacity == 1) {
+                check(area.getCurrentQuestionedClient() == null, "Cliente no debe entrar con cupo 1");
+                check(area.getInvestigationOccupancy() == 0, "No debe iniciar interrogatorio");
+                check(client.getStatus() == Client.Status.WAITING_FOR_INVESTIGATION,
+                        "Cliente debe esperar fuera");
+            } else {
+                check(area.getCurrentQuestionedClient() == client, "Pareja admitida con cupo 2");
+                check(area.getInvestigationOccupancy() == 1, "Solo un cliente dentro");
+            }
+            leaving.start();
+            await(() -> leaving.getState() == Thread.State.WAITING);
+            check(client.getStatus() != Client.Status.READY_TO_BOARD, "No abordar durante revision pendiente");
+            leaving.interrupt(); leaving.join(1000);
+
+            int clientQueue = capacity == 1 ? 1 : 0;
+            queued.start();
+            await(() -> area.getWaitingForInvestigationCount() == clientQueue + 1);
+            check(area.getInvestigationBufferAgents() == capacity, "Segundo policia debe esperar fuera");
+            queued.endShift(); queued.join(1000);
+            check(!queued.isAlive(), "Cancelar policia esperando sala");
+            check(area.getWaitingForInvestigationCount() == clientQueue, "No dejar conteos fantasma");
+
+            first.endShift(); first.join(1000);
+            check(!first.isAlive(), "Cambio de turno libera al policia");
+            check(area.getInvestigationBufferAgents() == 0, "Devolver todos los permisos adquiridos");
+            check(area.getWaitingForInvestigationCount() == 0, "Liberar reserva del cliente");
+            check(client.getStatus() == Client.Status.WAITING, "Cliente puede volver a esperar");
+
+            replacement.start();
+            await(() -> replacement.getStatus() == (capacity == 1
+                    ? Police.Status.WAITING_FOR_CLIENT : Police.Status.INVESTIGATING));
+            check(area.getInvestigationBufferAgents() == capacity, "Permisos reutilizables sin exceder cupo");
+            if (capacity == 1) {
+                area.cancel(client);
+                await(() -> area.getInvestigationBufferAgents() == 0);
+                check(client.getStatus() == Client.Status.CANCELLED, "No revivir cliente cancelado");
+                check(area.getWaitingForInvestigationCount() == 0, "Cancelacion limpia la cola");
+            }
+        } finally {
+            first.interrupt(); queued.interrupt(); replacement.interrupt(); leaving.interrupt();
+            first.join(1000); queued.join(1000); replacement.join(1000); leaving.join(1000);
+            area.cancel(client);
+        }
     }
 }

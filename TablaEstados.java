@@ -62,6 +62,7 @@ public class TablaEstados extends Tabla {
         switch (st) {
             case ARRIVING: return "Cola de Entrada";
             case WAITING: return "Sala de Espera";
+            case WAITING_FOR_INVESTIGATION: return "Fuera de interrogatorio: espera cupo";
             case BEING_QUESTIONED:
             case ARRESTED: return "Sala Interrogatorio (2 espacios)";
             case PROCESSED: return "Detenido / Procesado";
@@ -79,6 +80,7 @@ public class TablaEstados extends Tabla {
         switch (st) {
             case PATROLLING: return "Sala de Espera";
             case SIGNALING_SUSPECT: return "Señal de Sospechoso";
+            case WAITING_FOR_CLIENT: return "Dentro de interrogatorio: espera cliente";
             case INVESTIGATING: return "Sala Interrogatorio (2 espacios)";
             case RESTING: return "Área de Descanso";
             case SHIFT_ENDED: return "Fin de Turno";

@@ -292,7 +292,7 @@ public class SimulatorInterface extends Canvas implements Runnable {
         int waitQueue = securityArea != null ? Math.max(securityArea.getWaitingToEnterCount(), (int) arrivingCount) : 0;
 
         int invCap = securityArea != null ? securityArea.getInvestigationCapacity() : 2;
-        int invOcc = securityArea != null ? Math.min(securityArea.getInvestigationBufferAgents(), invCap) : 0;
+        int invOcc = securityArea != null ? securityArea.getInvestigationBufferAgents() : 0;
         int invQueue = securityArea != null ? securityArea.getWaitingForInvestigationCount() : 0;
 
         int gateWait = localTower != null ? localTower.getPassengersWaitingToBoard() : 0;
@@ -321,7 +321,7 @@ public class SimulatorInterface extends Canvas implements Runnable {
 
         drawZoneBox(g2, rightX, 12, rightW, boxH,
                 String.format("3. Sala Interrogatorio (%d / %d)", invOcc, invCap),
-                "Búfer 2 espacios (1 Policía + 1 Cliente) | Cola: " + invQueue,
+                (invCap == 1 ? "Solo policia; cliente espera fuera" : "1 Policia + 1 Cliente") + " | Cola: " + invQueue,
                 invBg, invBorder, imgInterrogationRoom);
 
         int slotY = 56;
@@ -329,14 +329,14 @@ public class SimulatorInterface extends Canvas implements Runnable {
         int slotH = Math.max(46, boxH - 66);
         g2.setColor(new Color(255, 255, 255, 210));
         g2.fillRoundRect(rightX + 8, slotY, slotW, slotH, 10, 10);
-        g2.fillRoundRect(rightX + 16 + slotW, slotY, slotW, slotH, 10, 10);
+        if (invCap > 1) g2.fillRoundRect(rightX + 16 + slotW, slotY, slotW, slotH, 10, 10);
         g2.setColor(new Color(248, 113, 113));
         g2.drawRoundRect(rightX + 8, slotY, slotW, slotH, 10, 10);
-        g2.drawRoundRect(rightX + 16 + slotW, slotY, slotW, slotH, 10, 10);
+        if (invCap > 1) g2.drawRoundRect(rightX + 16 + slotW, slotY, slotW, slotH, 10, 10);
         g2.setFont(new Font("SansSerif", Font.BOLD, 9));
         g2.setColor(new Color(153, 27, 27));
         g2.drawString("Espacio 1: POLICIA", rightX + 12, slotY + 13);
-        g2.drawString("Espacio 2: CLIENTE", rightX + 20 + slotW, slotY + 13);
+        if (invCap > 1) g2.drawString("Espacio 2: CLIENTE", rightX + 20 + slotW, slotY + 13);
 
         int restY = 12 + boxH + 10;
         drawZoneBox(g2, rightX, restY, rightW, boxH,
@@ -399,7 +399,8 @@ public class SimulatorInterface extends Canvas implements Runnable {
                 float targetY = 72;
                 float[] pos = interpolatePosition(c.getName(), targetX, targetY);
                 drawClientNode(g2, c, st, (int) pos[0], (int) pos[1]);
-            } else if (st == Client.Status.WAITING && waitingDrawn < waitCap) {
+            } else if ((st == Client.Status.WAITING || st == Client.Status.WAITING_FOR_INVESTIGATION)
+                    && waitingDrawn < waitCap) {
                 int col = waitingDrawn % waitCols;
                 int row = (waitingDrawn / waitCols) % maxWaitRows;
                 float targetX = waitX + 16 + col * 46;
@@ -454,7 +455,7 @@ public class SimulatorInterface extends Canvas implements Runnable {
             Police.Status pst = p.getStatus();
             float targetX, targetY;
 
-            if (pst == Police.Status.INVESTIGATING || pst == Police.Status.SIGNALING_SUSPECT) {
+            if (pst == Police.Status.INVESTIGATING || pst == Police.Status.WAITING_FOR_CLIENT) {
                 targetX = rightX + 12 + (slotW - 32) / 2f;
                 targetY = 72;
             } else if (pst == Police.Status.RESTING || pst == Police.Status.SHIFT_ENDED || pst == Police.Status.STOPPED) {
@@ -560,6 +561,8 @@ public class SimulatorInterface extends Canvas implements Runnable {
                 return "COLA";
             case WAITING:
                 return "ESPERA";
+            case WAITING_FOR_INVESTIGATION:
+                return "ESPERA_CUPO";
             case BEING_QUESTIONED:
                 return "INTERROG";
             case READY_TO_BOARD:
@@ -589,6 +592,8 @@ public class SimulatorInterface extends Canvas implements Runnable {
                 return "PATRULLA";
             case SIGNALING_SUSPECT:
                 return "SENAL!";
+            case WAITING_FOR_CLIENT:
+                return "ESPERA_CLIENTE";
             case INVESTIGATING:
                 return "INTERROG";
             case RESTING:

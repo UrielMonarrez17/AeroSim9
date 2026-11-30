@@ -1,6 +1,8 @@
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -16,6 +18,8 @@ public class SecurityArea {
     private final Condition changed = lock.newCondition();
     // Un policia conserva este cerrojo durante todo el interrogatorio.
     private final ReentrantLock investigationRoom = new ReentrantLock(true);
+    // Un permiso por agente, no por pareja. El policia entra primero.
+    private final Semaphore investigationSlots;
 
     private int waitingToEnter = 0;
     private int waitingForInvestigation = 0;
@@ -36,6 +40,7 @@ public class SecurityArea {
         }
         this.capacity = capacity;
         this.investigationCapacity = investigationCapacity;
+        this.investigationSlots = new Semaphore(investigationCapacity, true);
     }
 
     void enter(Client client) throws InterruptedException {
@@ -56,7 +61,8 @@ public class SecurityArea {
     void finishWaiting(Client client) throws InterruptedException {
         lock.lockInterruptibly();
         try {
-            while (client.getStatus() == Client.Status.BEING_QUESTIONED
+            while (client.getStatus() == Client.Status.WAITING_FOR_INVESTIGATION
+                    || client.getStatus() == Client.Status.BEING_QUESTIONED
                     || client.getStatus() == Client.Status.ARRESTED) changed.await();
             if (client.getStatus() == Client.Status.WAITING) {
                 waiting.remove(client);
@@ -75,15 +81,17 @@ public class SecurityArea {
         } finally {
             lock.unlock();
         }
-        investigationRoom.lockInterruptibly();
-        lock.lock();
         try {
-            waitingForInvestigation--;
+            investigationRoom.lockInterruptibly();
         } finally {
-            lock.unlock();
+            lock.lock();
+            try { waitingForInvestigation--; }
+            finally { lock.unlock(); }
         }
         Client selected = null;
         boolean completed = false;
+        int acquiredSlots = 0;
+        boolean clientQueued = false;
         try {
             lock.lockInterruptibly();
             try {
@@ -93,21 +101,44 @@ public class SecurityArea {
                 }
                 if (candidates.isEmpty() || random.nextDouble() >= reviewProbability) return false;
                 selected = candidates.get(random.nextInt(candidates.size()));
-                // Policia emite senal de cliente sospechoso y ambos entran al bufer de 2 espacios
+                selected.changeStatus(Client.Status.WAITING_FOR_INVESTIGATION);
+                // Reservar al cliente impide que aborde mientras espera un permiso.
+                waitingForInvestigation++;
+                clientQueued = true;
                 police.changeStatus(Police.Status.SIGNALING_SUSPECT);
-                String sig = String.format("SENAL: %s detecto sospechoso a %s%s -> Sala Interrogatorio (%d/%d)",
-                        police.getName(), selected.getName(),
-                        selected.isTerrorist() ? " [5% TERRORISTA]" : " [Revision]",
-                        investigationCapacity, MAX_INVESTIGATION_CAPACITY);
+                String sig = String.format("SENAL: %s solicita revision de %s -> capacidad %d agente(s)",
+                        police.getName(), selected.getName(), investigationCapacity);
                 police.setLastSignal(sig);
                 lastSuspectSignal = sig;
                 lastSignalTimestamp = System.currentTimeMillis();
                 totalSignalsEmitted++;
 
+                changed.signalAll();
+            } finally { lock.unlock(); }
+
+            investigationSlots.acquire();
+            acquiredSlots++;
+            lock.lockInterruptibly();
+            try {
+                currentInvestigatingPolice = police;
+                police.changeStatus(Police.Status.WAITING_FOR_CLIENT);
+                changed.signalAll();
+            } finally { lock.unlock(); }
+
+            // Con capacidad 1 no existe un segundo permiso: solo entra el policia.
+            // Espera interrumpible y acotada para detectar tambien cancelacion del cliente.
+            while (!investigationSlots.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+                if (selected.getStatus() == Client.Status.CANCELLED) return false;
+            }
+            acquiredSlots++;
+            lock.lockInterruptibly();
+            try {
+                if (selected.getStatus() != Client.Status.WAITING_FOR_INVESTIGATION) return false;
+                waitingForInvestigation--;
+                clientQueued = false;
+                currentQuestionedClient = selected;
                 selected.changeStatus(Client.Status.BEING_QUESTIONED);
                 police.changeStatus(Police.Status.INVESTIGATING);
-                currentQuestionedClient = selected;
-                currentInvestigatingPolice = police;
                 changed.signalAll();
             } finally { lock.unlock(); }
 
@@ -137,7 +168,8 @@ public class SecurityArea {
             lock.lock();
             try {
                 if (!completed && selected != null) {
-                    if (selected.getStatus() == Client.Status.BEING_QUESTIONED) {
+                    if (selected.getStatus() == Client.Status.WAITING_FOR_INVESTIGATION
+                            || selected.getStatus() == Client.Status.BEING_QUESTIONED) {
                         selected.changeStatus(Client.Status.WAITING);
                     } else if (selected.getStatus() == Client.Status.ARRESTED) {
                         waiting.remove(selected);
@@ -147,6 +179,9 @@ public class SecurityArea {
                 }
                 currentQuestionedClient = null;
                 currentInvestigatingPolice = null;
+                if (clientQueued) waitingForInvestigation--;
+                // Devuelve solamente permisos efectivamente adquiridos.
+                investigationSlots.release(acquiredSlots);
                 if (!police.isShiftOver()) {
                     police.changeStatus(Police.Status.PATROLLING);
                 }
@@ -183,7 +218,7 @@ public class SecurityArea {
 
     public int getWaitingForInvestigationCount() {
         lock.lock();
-        try { return Math.max(waitingForInvestigation, investigationRoom.getQueueLength()); }
+        try { return waitingForInvestigation; }
         finally { lock.unlock(); }
     }
 
@@ -204,10 +239,7 @@ public class SecurityArea {
     public int getInvestigationBufferAgents() {
         lock.lock();
         try {
-            int count = 0;
-            if (currentQuestionedClient != null) count++;
-            if (currentInvestigatingPolice != null) count++;
-            return Math.min(count, investigationCapacity);
+            return investigationCapacity - investigationSlots.availablePermits();
         } finally { lock.unlock(); }
     }
 

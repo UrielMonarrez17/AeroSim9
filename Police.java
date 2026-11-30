@@ -2,7 +2,7 @@ import java.util.Objects;
 import java.util.Random;
 
 public class Police extends Thread {
-    public enum Status { PATROLLING, SIGNALING_SUSPECT, INVESTIGATING, RESTING, SHIFT_ENDED, STOPPED }
+    public enum Status { PATROLLING, SIGNALING_SUSPECT, WAITING_FOR_CLIENT, INVESTIGATING, RESTING, SHIFT_ENDED, STOPPED }
 
     private final SecurityArea security;
     private final Random random;
