@@ -687,6 +687,33 @@ public class SimulatorInterface extends Canvas implements Runnable {
         g2.setColor(new Color(254, 240, 138));
         g2.drawString("GATE A1", dockCx + 18, L.apronEndY - 3);
 
+        int rwOn = localTower != null ? localTower.getPlanesOnRunway() : 0;
+        int rwCapCfg = localTower != null ? localTower.getRunwayCapacity() : SimConfig.TOWER_RUNWAY.getValue();
+        int rwWait = localTower != null ? localTower.getPlanesWaitingRunway() : 0;
+        String onRwIds = localTower != null
+                ? formatShortIds(localTower.getPlanesOnRunwaySnapshot().stream().map(Thread::getName).toList(), 3)
+                : "";
+        String waitRwIds = localTower != null
+                ? formatShortIds(localTower.getPlanesWaitingRunwaySnapshot().stream().map(Thread::getName).toList(), 3)
+                : "";
+        int bufX = L.remoteX + L.remoteW + 10;
+        int availW = Math.max(150, (dockCx - 58) - bufX);
+        int bufY = L.apronEndY - 15;
+        String rwTag = onRwIds.isEmpty() ? "Libre" : onRwIds;
+        String waitTag = waitRwIds.isEmpty() ? "" : " [" + waitRwIds + "]";
+        String rwBufText = String.format("PISTA: %d/%d (Máx %d) [%s] | ESPERA: %d%s",
+                rwOn, rwCapCfg, ControlTower.MAX_RUNWAY, rwTag, rwWait, waitTag);
+        g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+        String fittedBuf = fit(g2, rwBufText, availW - 12);
+        int pillW = Math.min(availW, g2.getFontMetrics().stringWidth(fittedBuf) + 14);
+        g2.setColor(new Color(15, 23, 42, 228));
+        g2.fillRoundRect(bufX, bufY, pillW, 15, 7, 7);
+        g2.setColor(new Color(100, 116, 139));
+        g2.setStroke(new BasicStroke(1f));
+        g2.drawRoundRect(bufX, bufY, pillW, 15, 7, 7);
+        g2.setColor(new Color(226, 232, 240));
+        g2.drawString(fittedBuf, bufX + 7, bufY + 10);
+
         int rwLeft = 10;
         int rwRight = L.towerX - 14;
         int rwW = Math.max(260, rwRight - rwLeft);
@@ -810,14 +837,19 @@ public class SimulatorInterface extends Canvas implements Runnable {
         g2.drawOval(cx - 5, cy - 5, 10, 10);
 
         int onRw = localTower != null ? localTower.getPlanesOnRunway() : 0;
-        int rwCap = localTower != null ? localTower.getRunwayCapacity() : 3;
+        int rwCap = localTower != null ? localTower.getRunwayCapacity() : SimConfig.TOWER_RUNWAY.getValue();
+        int boxX = tx - 32;
+        int boxW = ts + 40;
         g2.setColor(new Color(15, 23, 42, 235));
-        g2.fillRoundRect(tx - 6, ty + ts - 2, ts + 12, 27, 8, 8);
+        g2.fillRoundRect(boxX, ty + ts - 2, boxW, 27, 8, 8);
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("SansSerif", Font.BOLD, 9));
-        g2.drawString("TORRE " + (localTower != null ? localTower.getCode() : "CDMX"), tx + 2, ty + ts + 9);
+        g2.drawString(fit(g2, "TORRE " + (localTower != null ? localTower.getCode() : "CDMX") + " " + shortTowerStatus(tst), boxW - 10),
+                boxX + 5, ty + ts + 9);
         g2.setColor(statusColor);
-        g2.drawString("Pista " + onRw + "/" + rwCap + " " + shortTowerStatus(tst), tx + 1, ty + ts + 21);
+        g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+        g2.drawString(fit(g2, String.format("Pista %d/%d (Máx %d)", onRw, rwCap, ControlTower.MAX_RUNWAY), boxW - 10),
+                boxX + 5, ty + ts + 21);
     }
 
     // Edificio central de la Terminal: Investigacion, Sala de Espera, Puerta y Descanso
@@ -909,19 +941,21 @@ public class SimulatorInterface extends Canvas implements Runnable {
         g2.setColor(new Color(148, 163, 184));
         g2.fillRect(rx + rw - 4, glassY + glassH + 6, 5, 20);
 
-        // Cabecera superior oscura + SEMAFORO LUMINOSO REAL (1 o 2 focos segun capacidad)
+        // Cabecera superior oscura + SEMAFORO LUMINOSO REAL (1 sala con 1 o 2 espacios segun capacidad)
         g2.setColor(new Color(15, 23, 42));
         g2.fillRoundRect(rx + 3, ry + 3, rw - 6, 30, 7, 7);
 
+        int semW = invCap == 2 ? 28 : 16;
         g2.setColor(new Color(248, 250, 252));
         g2.setFont(new Font("SansSerif", Font.BOLD, 9));
-        g2.drawString("SALA INVESTIGACIÓN", rx + 8, ry + 15);
+        g2.drawString(fit(g2, "1 SALA INVESTIGACIÓN", rw - semW - 18), rx + 7, ry + 15);
         g2.setColor(new Color(148, 163, 184));
         g2.setFont(new Font("SansSerif", Font.PLAIN, 8));
-        g2.drawString(String.format("Semáforo %d/%d | Cola: %d", invOcc, invCap, invQueue), rx + 8, ry + 27);
+        String invTxt = String.format("Cupos %d/%d (Máx %d) | Cola:%d",
+                invOcc, invCap, SecurityArea.MAX_INVESTIGATION_CAPACITY, invQueue);
+        g2.drawString(fit(g2, invTxt, rw - semW - 18), rx + 7, ry + 27);
 
         // Caja del semaforo (focos rojo = ocupado, verde = libre)
-        int semW = invCap == 2 ? 28 : 16;
         int semX = rx + rw - semW - 8;
         int semY = ry + 8;
         g2.setColor(new Color(30, 41, 59));
@@ -1004,14 +1038,28 @@ public class SimulatorInterface extends Canvas implements Runnable {
         g2.setColor(new Color(30, 41, 59));
         g2.drawOval(tableX + tableW - 14, tableY + tableH - 16, 10, 10);
 
-        // Etiquetas de roles abajo en la sala
-        g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+        // Etiquetas de cupos sobre sillas + cintillo inferior con agentes actuales en la sala
+        g2.setFont(new Font("SansSerif", Font.BOLD, 7));
         g2.setColor(new Color(147, 197, 253));
-        g2.drawString("POLICÍA", rx + 10, ry + rh - 6);
+        g2.drawString("Policía", tableX - 26, midY - 15);
         if (invCap > 1) {
             g2.setColor(new Color(252, 165, 165));
-            g2.drawString("SOSPECHOSO", rx + rw - 68, ry + rh - 6);
+            g2.drawString("Sospech.", tableX + tableW + 3, midY - 15);
         }
+
+        List<String> invNames = securityArea != null ? securityArea.getInvestigationAgentsSnapshot() : List.of();
+        List<String> invWaitNames = securityArea != null ? securityArea.getWaitingForInvestigationNames() : List.of();
+        String invIds = formatShortIds(invNames, 2);
+        String waitInvIds = formatShortIds(invWaitNames, 2);
+        String invSummary = invNames.isEmpty() && invWaitNames.isEmpty()
+                ? String.format("1 sala · %d cupo%s libre%s", invCap, invCap > 1 ? "s" : "", invCap > 1 ? "s" : "")
+                : "Sala: [" + (invIds.isEmpty() ? "Libre" : invIds) + "]"
+                        + (waitInvIds.isEmpty() ? "" : " | Esp: [" + waitInvIds + "]");
+        g2.setColor(new Color(15, 23, 42, 220));
+        g2.fillRoundRect(rx + 5, ry + rh - 16, rw - 10, 13, 5, 5);
+        g2.setColor(new Color(226, 232, 240));
+        g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+        g2.drawString(fit(g2, invSummary, rw - 18), rx + 9, ry + rh - 7);
 
         // CUARTO DE DETENIDOS / CELDA (izquierda abajo)
         long processedCount = clients.stream().filter(c -> c.getStatus() == Client.Status.PROCESSED).count();
@@ -1146,6 +1194,33 @@ public class SimulatorInterface extends Canvas implements Runnable {
     private void drawBoardingGateInterior(Graphics2D g2, AirportLayout L) {
         int gateWait = localTower != null ? localTower.getPassengersWaitingToBoard() : 0;
         boolean bridgeBusy = localTower != null && localTower.isBridgeBusy();
+        Client bridgeClient = localTower != null ? localTower.getBridgeCurrent() : null;
+        int bridgeUsed = bridgeClient != null ? 1 : (bridgeBusy ? 1 : 0);
+        String bridgeId = bridgeClient != null ? shortAgentId(bridgeClient.getName()) : (bridgeBusy ? "Ocup" : "Libre");
+        String gateIds = localTower != null
+                ? formatShortIds(localTower.getPassengersWaitingSnapshot().stream().map(Thread::getName).toList(), 3)
+                : "";
+
+        int seatsOcc = 0;
+        int seatsCap = 0;
+        List<String> aboardNames = new ArrayList<>();
+        for (Airplane p : airplanes) {
+            if (!p.isDone() && p.usesSeats()) {
+                seatsOcc += p.getPassengerCount();
+                seatsCap += p.getSeats();
+                aboardNames.addAll(p.getBoardedPassengerNames());
+            }
+        }
+        if (localTower != null) {
+            for (Airplane p : localTower.getReceivedAirplanes()) {
+                if (!p.isDone() && p.usesSeats()) {
+                    seatsOcc += p.getPassengerCount();
+                    seatsCap += p.getSeats();
+                    aboardNames.addAll(p.getBoardedPassengerNames());
+                }
+            }
+        }
+        String aboardIds = formatShortIds(aboardNames, 4);
 
         g2.setColor(new Color(245, 243, 255));
         g2.fillRoundRect(L.rightX, L.gateY, L.rightW, L.gateH, 10, 10);
@@ -1155,18 +1230,24 @@ public class SimulatorInterface extends Canvas implements Runnable {
 
         g2.setColor(new Color(76, 29, 149));
         g2.setFont(new Font("SansSerif", Font.BOLD, 10));
-        g2.drawString("PUERTA ABORDAJE (GATE A1)", L.rightX + 8, L.gateY + 16);
+        g2.drawString(fit(g2, "PUERTA ABORDAJE (GATE A1)", L.rightW - 14), L.rightX + 8, L.gateY + 14);
         g2.setColor(new Color(91, 33, 182));
-        g2.setFont(new Font("SansSerif", Font.PLAIN, 9));
-        g2.drawString(String.format("Fila: %d | Pasarela: %d/1", gateWait, bridgeBusy ? 1 : 0),
-                L.rightX + 8, L.gateY + 28);
+        g2.setFont(new Font("SansSerif", Font.PLAIN, 8));
+        String filaPart = gateIds.isEmpty() ? ("Fila: " + gateWait) : ("Fila: " + gateWait + " [" + gateIds + "]");
+        String bridgePart = String.format("Pasarela: %d/1 (Máx %d) [%s]",
+                bridgeUsed, SimConfig.BOARDING_BRIDGE.getMax(), bridgeId);
+        g2.drawString(fit(g2, filaPart + " | " + bridgePart, L.rightW - 14), L.rightX + 8, L.gateY + 25);
+        String seatsLine = String.format("Asientos: %d/%d (Máx %d/av)%s",
+                seatsOcc, seatsCap, Airplane.MAX_SEATS,
+                aboardIds.isEmpty() ? "" : " [" + aboardIds + "]");
+        g2.drawString(fit(g2, seatsLine, L.rightW - 14), L.rightX + 8, L.gateY + 35);
 
-        // Mostrador de pase de abordar y unifilas
+        // Mostrador de pase de abordar y unifila en la parte inferior
         g2.setColor(new Color(109, 40, 217));
-        g2.fillRoundRect(L.rightX + 10, L.gateY + 33, Math.min(76, L.rightW - 20), 9, 4, 4);
+        g2.fillRoundRect(L.rightX + 10, L.gateY + L.gateH - 12, Math.min(76, L.rightW - 20), 6, 3, 3);
         g2.setColor(new Color(167, 139, 250));
         g2.setStroke(new BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 0, new float[]{4, 3}, 0));
-        g2.drawLine(L.rightX + 12, L.gateY + L.gateH - 10, L.rightX + L.rightW - 12, L.gateY + L.gateH - 10);
+        g2.drawLine(L.rightX + 92, L.gateY + L.gateH - 9, L.rightX + L.rightW - 12, L.gateY + L.gateH - 9);
     }
 
     // Sala de Descanso de Policias (duela de madera, sofa en L, mesa de cafe, lockers y barra 8h)
@@ -1316,6 +1397,17 @@ public class SimulatorInterface extends Canvas implements Runnable {
         g2.fillOval(jx + jw + 3, jy + jh / 2 - 4, 8, 8);
         g2.setColor(Color.WHITE);
         g2.drawOval(jx + jw + 3, jy + jh / 2 - 4, 8, 8);
+
+        Client bridgeClient = localTower != null ? localTower.getBridgeCurrent() : null;
+        if (bridgeClient != null || busy) {
+            String tag = bridgeClient != null ? shortAgentId(bridgeClient.getName()) : "1/1";
+            g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+            int tw = g2.getFontMetrics().stringWidth(tag) + 8;
+            g2.setColor(new Color(88, 28, 135, 225));
+            g2.fillRoundRect(jx + jw + 13, jy + jh / 2 - 6, tw, 12, 5, 5);
+            g2.setColor(Color.WHITE);
+            g2.drawString(tag, jx + jw + 17, jy + jh / 2 + 3);
+        }
     }
 
     // Zona inferior: acera, vialidad de llegada y estacionamiento
@@ -1327,9 +1419,14 @@ public class SimulatorInterface extends Canvas implements Runnable {
 
         long arrivingCount = clients.stream().filter(c -> c.getStatus() == Client.Status.ARRIVING).count();
         int waitQueue = securityArea != null ? Math.max(securityArea.getWaitingToEnterCount(), (int) arrivingCount) : 0;
+        String enterIds = securityArea != null
+                ? formatShortIds(securityArea.getWaitingToEnterSnapshot().stream().map(Thread::getName).toList(), 4)
+                : "";
         g2.setColor(new Color(15, 23, 42));
         g2.setFont(new Font("SansSerif", Font.BOLD, 10));
-        g2.drawString("ENTRADA AEROPUERTO | Cola de acceso: " + waitQueue, 16, L.extY + 14);
+        String entText = "ENTRADA AEROPUERTO | Cola de acceso: " + waitQueue
+                + (enterIds.isEmpty() ? "" : " [" + enterIds + "]");
+        g2.drawString(fit(g2, entText, L.w - 32), 16, L.extY + 14);
 
         g2.setColor(new Color(51, 65, 85));
         g2.fillRect(0, L.roadY, L.w, L.roadH);
@@ -1986,43 +2083,77 @@ public class SimulatorInterface extends Canvas implements Runnable {
         }
     }
 
-    // Barra inferior de leyenda de todos los agentes
+    // Barra inferior de leyenda de todos los agentes con su cantidad actual
     private void drawLegendBar(Graphics2D g2, AirportLayout L) {
         int barY = L.usableH;
         g2.setColor(new Color(15, 23, 42));
         g2.fillRect(0, barY, L.w, L.legendH);
 
-        int x = 12;
+        int totalClients = clients.size();
+        int totalTerrorists = (int) clients.stream().filter(Client::isTerrorist).count();
+        int totalPolice = policeList.size();
+        int totalPlanes = airplanes.size() + (localTower != null ? localTower.getReceivedAirplanes().size() : 0);
+        int totalTower = localTower != null ? 1 : 0;
+        int totalNet = localTower != null ? localTower.getNetworkThreads().size() : 0;
+
+        int x = 10;
         int cy = barY + 21;
         g2.setFont(new Font("SansSerif", Font.BOLD, 10));
+        FontMetrics fm = g2.getFontMetrics();
 
-        g2.drawImage(imgClient, x, barY + 6, 22, 22, null);
+        String sClient = "Cliente (" + totalClients + ")";
+        g2.drawImage(imgClient, x, barY + 6, 20, 20, null);
         g2.setColor(Color.WHITE);
-        g2.drawString("Cliente", x + 25, cy);
-        x += 78;
+        g2.drawString(sClient, x + 23, cy);
+        x += 23 + fm.stringWidth(sClient) + 12;
 
-        g2.drawImage(imgTerrorist, x, barY + 6, 22, 22, null);
+        String sTerror = "Terrorista 5% (" + totalTerrorists + ")";
+        g2.drawImage(imgTerrorist, x, barY + 6, 20, 20, null);
         g2.setColor(new Color(252, 165, 165));
-        g2.drawString("Terrorista 5%", x + 25, cy);
-        x += 108;
+        g2.drawString(sTerror, x + 23, cy);
+        x += 23 + fm.stringWidth(sTerror) + 12;
 
-        g2.drawImage(imgPolice, x, barY + 6, 22, 22, null);
+        String sPolice = "Policía (" + totalPolice + ")";
+        g2.drawImage(imgPolice, x, barY + 6, 20, 20, null);
         g2.setColor(new Color(147, 197, 253));
-        g2.drawString("Policía (8h)", x + 25, cy);
-        x += 96;
+        g2.drawString(sPolice, x + 23, cy);
+        x += 23 + fm.stringWidth(sPolice) + 12;
 
-        g2.drawImage(imgAirplane, x, barY + 7, 28, 20, null);
+        String sPlane = "Avión (" + totalPlanes + ")";
+        g2.drawImage(imgAirplane, x, barY + 7, 26, 19, null);
         g2.setColor(new Color(186, 230, 253));
-        g2.drawString("Avión", x + 31, cy);
-        x += 74;
+        g2.drawString(sPlane, x + 29, cy);
+        x += 29 + fm.stringWidth(sPlane) + 12;
 
-        g2.drawImage(imgControlTower, x, barY + 6, 22, 22, null);
+        String sTower = "Torre (" + totalTower + ")";
+        g2.drawImage(imgControlTower, x, barY + 6, 20, 20, null);
         g2.setColor(new Color(134, 239, 172));
-        g2.drawString("Torre Control", x + 25, cy);
-        x += 104;
+        g2.drawString(sTower, x + 23, cy);
+        x += 23 + fm.stringWidth(sTower) + 12;
 
         g2.setColor(new Color(216, 180, 254));
-        g2.drawString("■ Nodo Remoto TCP", x, cy);
+        g2.drawString(fit(g2, "■ Red TCP (" + totalNet + ")", Math.max(40, L.w - x - 8)), x, cy);
+    }
+
+    private String shortAgentId(String rawName) {
+        if (rawName == null) return "";
+        return rawName.replace("Cliente-", "C")
+                .replace("Policia-", "P")
+                .replace("Avion-", "A");
+    }
+
+    private String formatShortIds(List<String> names, int maxItems) {
+        if (names == null || names.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int limit = Math.min(maxItems, names.size());
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(shortAgentId(names.get(i)));
+        }
+        if (names.size() > maxItems) {
+            sb.append(" +").append(names.size() - maxItems);
+        }
+        return sb.toString();
     }
 
     // Recorta un texto con "..." para que no se salga de su caja

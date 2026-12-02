@@ -66,6 +66,8 @@ public class ControlTower extends Thread {
     private final Condition gateChanged = gateLock.newCondition();
     private final Deque<Client> readyQueue = new ArrayDeque<>();
     private final Set<Client> called = new HashSet<>();
+    private final List<Client> bridgeWaiting = new ArrayList<>();
+    private volatile Client bridgeCurrent = null;
     private final ReentrantLock bridgeLock = new ReentrantLock(true);
 
     // ===== 4. RED =====
@@ -207,25 +209,46 @@ public class ControlTower extends Thread {
             readyQueue.add(client);
             gateChanged.signalAll();
             while (!called.contains(client)) gateChanged.await();
+            bridgeWaiting.add(client);
         } finally {
             gateLock.unlock();
         }
 
-        bridgeLock.lockInterruptibly(); // SECCION CRITICA: un solo pasajero en la pasarela
         try {
-            client.changeStatus(Client.Status.BOARDING);
-            Thread.sleep(bridgeMillis);
-            // Se marca a bordo ANTES de soltar la pasarela: nunca hay dos en BOARDING.
+            bridgeLock.lockInterruptibly(); // SECCION CRITICA: un solo pasajero en la pasarela
+            try {
+                gateLock.lock();
+                try {
+                    bridgeWaiting.remove(client);
+                    bridgeCurrent = client;
+                    client.changeStatus(Client.Status.BOARDING);
+                    gateChanged.signalAll();
+                } finally {
+                    gateLock.unlock();
+                }
+                Thread.sleep(bridgeMillis);
+                // Se marca a bordo ANTES de soltar la pasarela: nunca hay dos en BOARDING.
+                gateLock.lock();
+                try {
+                    client.changeStatus(Client.Status.ON_BOARD);
+                    called.remove(client);
+                    if (bridgeCurrent == client) bridgeCurrent = null;
+                    gateChanged.signalAll();
+                } finally {
+                    gateLock.unlock();
+                }
+            } finally {
+                bridgeLock.unlock();
+            }
+        } catch (InterruptedException e) {
             gateLock.lock();
             try {
-                client.changeStatus(Client.Status.ON_BOARD);
-                called.remove(client);
-                gateChanged.signalAll();
+                bridgeWaiting.remove(client);
+                if (bridgeCurrent == client) bridgeCurrent = null;
             } finally {
                 gateLock.unlock();
             }
-        } finally {
-            bridgeLock.unlock();
+            throw e;
         }
 
         awaitLanding(client);
@@ -306,6 +329,7 @@ public class ControlTower extends Thread {
         try {
             readyQueue.remove(client);
             called.remove(client);
+            bridgeWaiting.remove(client);
             gateChanged.signalAll();
         } finally {
             gateLock.unlock();
@@ -478,9 +502,24 @@ public class ControlTower extends Thread {
         try { return onRunway.size(); } finally { runwayLock.unlock(); }
     }
 
+    public List<Airplane> getPlanesOnRunwaySnapshot() {
+        runwayLock.lock();
+        try { return new ArrayList<>(onRunway); } finally { runwayLock.unlock(); }
+    }
+
     public int getPlanesWaitingRunway() {
         runwayLock.lock();
         try { return dockRequests.size(); } finally { runwayLock.unlock(); }
+    }
+
+    public List<Airplane> getPlanesWaitingRunwaySnapshot() {
+        runwayLock.lock();
+        try { return new ArrayList<>(dockRequests); } finally { runwayLock.unlock(); }
+    }
+
+    public List<Airplane> getPlanesWaitingTakeoffSnapshot() {
+        runwayLock.lock();
+        try { return new ArrayList<>(departureRequests); } finally { runwayLock.unlock(); }
     }
 
     public int getPassengersWaitingToBoard() {
@@ -488,7 +527,20 @@ public class ControlTower extends Thread {
         try { return readyQueue.size(); } finally { gateLock.unlock(); }
     }
 
+    public List<Client> getPassengersWaitingSnapshot() {
+        gateLock.lock();
+        try { return new ArrayList<>(readyQueue); } finally { gateLock.unlock(); }
+    }
+
     public int getPassengersWaitingBridge() { return bridgeLock.getQueueLength(); }
+
+    public List<Client> getBridgeWaitingSnapshot() {
+        gateLock.lock();
+        try { return new ArrayList<>(bridgeWaiting); } finally { gateLock.unlock(); }
+    }
+
+    public Client getBridgeCurrent() { return bridgeCurrent; }
+
     public boolean isBridgeBusy() { return bridgeLock.isLocked(); }
     public int getFlightsSent() { return flightsSent.get(); }
     public int getFlightsReceived() { return flightsReceived.get(); }

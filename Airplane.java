@@ -1,5 +1,6 @@
 import java.io.Serializable;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -273,4 +274,19 @@ public class Airplane extends Thread {
         };
     }
     public int getSeats() { return seats; }
+
+    /** Nombres de los pasajeros actualmente a bordo de este avion. */
+    public List<String> getBoardedPassengerNames() {
+        List<String> names = new ArrayList<>();
+        Status st = status;
+        for (Client c : passengers) {
+            Client.Status cst = c.getStatus();
+            if (st == Status.LOADING) {
+                if (cst == Client.Status.ON_BOARD) names.add(c.getName());
+            } else if (cst == Client.Status.ON_BOARD || cst == Client.Status.FLYING) {
+                names.add(c.getName());
+            }
+        }
+        return names;
+    }
 }

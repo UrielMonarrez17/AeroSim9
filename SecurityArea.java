@@ -23,6 +23,9 @@ public class SecurityArea {
 
     private int waitingToEnter = 0;
     private int waitingForInvestigation = 0;
+    private final List<Client> waitingToEnterClients = new ArrayList<>();
+    private final List<Police> waitingPoliceForInvestigation = new ArrayList<>();
+    private Client waitingInvestigationClient = null;
     private volatile Client currentQuestionedClient = null;
     private volatile Police currentInvestigatingPolice = null;
     private volatile String lastSuspectSignal = "Sin alertas recientes";
@@ -47,12 +50,14 @@ public class SecurityArea {
         lock.lockInterruptibly();
         try {
             waitingToEnter++;
+            waitingToEnterClients.add(client);
             try {
                 while (waiting.size() >= capacity) changed.await();
                 waiting.add(client);
                 client.changeStatus(Client.Status.WAITING);
                 changed.signalAll();
             } finally {
+                waitingToEnterClients.remove(client);
                 waitingToEnter--;
             }
         } finally { lock.unlock(); }
@@ -78,6 +83,7 @@ public class SecurityArea {
         lock.lockInterruptibly();
         try {
             waitingForInvestigation++;
+            waitingPoliceForInvestigation.add(police);
         } finally {
             lock.unlock();
         }
@@ -85,7 +91,10 @@ public class SecurityArea {
             investigationRoom.lockInterruptibly();
         } finally {
             lock.lock();
-            try { waitingForInvestigation--; }
+            try {
+                waitingPoliceForInvestigation.remove(police);
+                waitingForInvestigation--;
+            }
             finally { lock.unlock(); }
         }
         Client selected = null;
@@ -104,6 +113,7 @@ public class SecurityArea {
                 selected.changeStatus(Client.Status.WAITING_FOR_INVESTIGATION);
                 // Reservar al cliente impide que aborde mientras espera un permiso.
                 waitingForInvestigation++;
+                waitingInvestigationClient = selected;
                 clientQueued = true;
                 police.changeStatus(Police.Status.SIGNALING_SUSPECT);
                 String sig = String.format("SENAL: %s solicita revision de %s -> capacidad %d agente(s)",
@@ -135,6 +145,7 @@ public class SecurityArea {
             try {
                 if (selected.getStatus() != Client.Status.WAITING_FOR_INVESTIGATION) return false;
                 waitingForInvestigation--;
+                if (waitingInvestigationClient == selected) waitingInvestigationClient = null;
                 clientQueued = false;
                 currentQuestionedClient = selected;
                 selected.changeStatus(Client.Status.BEING_QUESTIONED);
@@ -179,7 +190,10 @@ public class SecurityArea {
                 }
                 currentQuestionedClient = null;
                 currentInvestigatingPolice = null;
-                if (clientQueued) waitingForInvestigation--;
+                if (clientQueued) {
+                    waitingForInvestigation--;
+                    if (waitingInvestigationClient == selected) waitingInvestigationClient = null;
+                }
                 // Devuelve solamente permisos efectivamente adquiridos.
                 investigationSlots.release(acquiredSlots);
                 if (!police.isShiftOver()) {
@@ -258,5 +272,39 @@ public class SecurityArea {
         lock.lock();
         try { return new ArrayList<>(waiting); }
         finally { lock.unlock(); }
+    }
+
+    public List<Client> getWaitingToEnterSnapshot() {
+        lock.lock();
+        try { return new ArrayList<>(waitingToEnterClients); }
+        finally { lock.unlock(); }
+    }
+
+    public List<String> getWaitingForInvestigationNames() {
+        lock.lock();
+        try {
+            List<String> names = new ArrayList<>();
+            for (Police p : waitingPoliceForInvestigation) {
+                names.add(p.getName());
+            }
+            if (waitingInvestigationClient != null) {
+                names.add(waitingInvestigationClient.getName());
+            }
+            return names;
+        } finally { lock.unlock(); }
+    }
+
+    public List<String> getInvestigationAgentsSnapshot() {
+        lock.lock();
+        try {
+            List<String> names = new ArrayList<>();
+            if (currentInvestigatingPolice != null) {
+                names.add(currentInvestigatingPolice.getName());
+            }
+            if (currentQuestionedClient != null) {
+                names.add(currentQuestionedClient.getName());
+            }
+            return names;
+        } finally { lock.unlock(); }
     }
 }
