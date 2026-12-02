@@ -1,3 +1,4 @@
+
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Font;
@@ -13,6 +14,7 @@ import javax.swing.table.DefaultTableModel;
 
 // Clase base para crear ventanas con tablas
 public abstract class Tabla extends JFrame implements Runnable {
+
     private final DefaultTableModel model;
     private final JTable table;
     private final long refreshMillis;
@@ -50,7 +52,7 @@ public abstract class Tabla extends JFrame implements Runnable {
 
     protected abstract List<Object[]> buildRows();
 
-    // Actualizacion de filas de la tabla
+    // Actualizacion de filas de la tabla en el EDT
     public void setContent(List<Object[]> rows) {
         SwingUtilities.invokeLater(() -> {
             model.setRowCount(0);
@@ -62,10 +64,13 @@ public abstract class Tabla extends JFrame implements Runnable {
 
     // Inicio del hilo de la ventana
     public void startWindowThread(String threadName) {
-        if (running) return;
+        if (running) {
+            return;
+        }
         running = true;
         setVisible(true);
         workerThread = new Thread(this, threadName);
+        //El hilo no manti
         workerThread.setDaemon(true);
         workerThread.start();
     }

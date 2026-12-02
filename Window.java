@@ -197,7 +197,15 @@ public class Window extends JFrame {
             }
         });
 
+        JButton btnCredits = new JButton("Créditos");
+        btnCredits.setFont(new Font("SansSerif", Font.BOLD, 13));
+        btnCredits.setBackground(new Color(180, 83, 9));
+        btnCredits.setForeground(Color.WHITE);
+        btnCredits.setFocusPainted(false);
+        btnCredits.addActionListener(e -> CreditsWindow.showCredits(cfgFrame));
+
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 8));
+        footer.add(btnCredits);
         footer.add(btnStart);
         cfgFrame.add(footer, BorderLayout.SOUTH);
         cfgFrame.pack();
@@ -234,6 +242,13 @@ public class Window extends JFrame {
         updateClockLabel();
         simulatorCanvas.startCanvasWindowThread(
                 5, 5, leftW, scrH,
+                () -> spawnSingleClient(false),
+                () -> spawnSingleClient(true),
+                this::spawnSinglePolice,
+                () -> spawnAirplaneWithRoute(() -> null),
+                this::spawnDistributedAirplane,
+                !destinations.isEmpty(),
+                () -> CreditsWindow.showCredits(simulatorCanvas),
                 () -> {
                     stopAllWindowsAndSimulation();
                     System.exit(0);
@@ -277,30 +292,62 @@ public class Window extends JFrame {
 
     private void spawnClients(int count) {
         for (int i = 0; i < count; i++) {
-            Client client = new Client(nextClientId++, securityArea, localTower,
-                    SimConfig.CLIENT_WAITING_MS.getValue(), random);
-            allClients.add(client);
-            client.start();
+            spawnSingleClient(false);
         }
+    }
+
+    private void spawnSingleClient(boolean forceTerrorist) {
+        Random rng = forceTerrorist ? new Random() {
+            @Override
+            public double nextDouble() {
+                return 0.0;
+            }
+        } : random;
+        Client client = new Client(nextClientId++, securityArea, localTower,
+                SimConfig.CLIENT_WAITING_MS.getValue(), rng);
+        allClients.add(client);
+        client.start();
     }
 
     private void spawnPoliceShift(int count, int shiftNum) {
         activeShiftPolice.clear();
         for (int i = 0; i < count; i++) {
-            Police police = new Police(nextPoliceId++, securityArea, new Random(), 0.45,
-                    SimConfig.POLICE_PATROL_MS.getValue(), SimConfig.POLICE_INVESTIGATION_MS.getValue(),
-                    SimConfig.POLICE_REST_MS.getValue(), SimConfig.POLICE_ROUNDS_REST.getValue(), shiftNum);
-            allPolice.add(police);
-            activeShiftPolice.add(police);
-            police.start();
+            spawnSinglePolice(shiftNum);
         }
     }
 
+    private void spawnSinglePolice() {
+        spawnSinglePolice(currentShiftNumber);
+    }
+
+    private void spawnSinglePolice(int shiftNum) {
+        Police police = new Police(nextPoliceId++, securityArea, new Random(), 0.45,
+                SimConfig.POLICE_PATROL_MS.getValue(), SimConfig.POLICE_INVESTIGATION_MS.getValue(),
+                SimConfig.POLICE_REST_MS.getValue(), SimConfig.POLICE_ROUNDS_REST.getValue(), shiftNum);
+        allPolice.add(police);
+        activeShiftPolice.add(police);
+        police.start();
+    }
+
     private void spawnAirplane() {
+        spawnAirplaneWithRoute(this::nextDestination);
+    }
+
+    private void spawnDistributedAirplane() {
+        if (destinations.isEmpty()) {
+            JOptionPane.showMessageDialog(null,
+                    "No hay destinos remotos configurados (ip:puerto).",
+                    "Avión Distribuido", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        spawnAirplaneWithRoute(() -> destinations.get(random.nextInt(destinations.size())));
+    }
+
+    private void spawnAirplaneWithRoute(java.util.function.Supplier<InetSocketAddress> route) {
         int id = nextAirplaneId++;
         Airplane plane = new Airplane(id, localTower, SimConfig.AIRPLANE_SEATS.getValue(),
                 SimConfig.AIRPLANE_LOAD_MS.getValue(), SimConfig.AIRPLANE_FLIGHT_MS.getValue(),
-                this::nextDestination);
+                route);
         allAirplanes.add(plane);
         plane.start();
     }

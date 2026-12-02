@@ -4,6 +4,7 @@ import java.awt.BorderLayout;
 import java.awt.Canvas;
 import java.awt.Color;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.GradientPaint;
@@ -29,6 +30,7 @@ import java.util.Map;
 import java.util.Random;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
+import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -115,9 +117,11 @@ public class SimulatorInterface extends Canvas implements Runnable {
         repaint();
     }
 
-    // Ventana del Canvas y su hilo de ejecucion
+    // Ventana del Canvas, barra de controles y su hilo de ejecucion
     public void startCanvasWindowThread(int x, int y, int width, int height,
-            Runnable onWindowClose) {
+            Runnable onAddClient, Runnable onAddTerrorist, Runnable onAddPolice,
+            Runnable onAddLocalPlane, Runnable onAddRemotePlane, boolean hasRemoteDestinations,
+            Runnable onCredits, Runnable onWindowClose) {
         canvasFrame = new JFrame("AeroSim9 - Simulador Gráfico de Aeropuerto");
         canvasFrame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         canvasFrame.setLayout(new BorderLayout(0, 0));
@@ -136,8 +140,41 @@ public class SimulatorInterface extends Canvas implements Runnable {
         topBar.add(lblClock, BorderLayout.WEST);
         topBar.add(lblSignalBanner, BorderLayout.EAST);
 
+        // Barra inferior para añadir agentes durante la simulacion y abrir creditos
+        JPanel controlBar = new JPanel(new BorderLayout(6, 0));
+        controlBar.setBackground(new Color(15, 23, 42));
+        controlBar.setBorder(BorderFactory.createEmptyBorder(5, 8, 6, 8));
+
+        JPanel spawnButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        spawnButtons.setOpaque(false);
+
+        JButton btnClient = createActionButton("+ Cliente", new Color(37, 99, 235), onAddClient);
+        JButton btnTerrorist = createActionButton("+ Terrorista", new Color(185, 28, 28), onAddTerrorist);
+        JButton btnPolice = createActionButton("+ Policía", new Color(30, 58, 138), onAddPolice);
+        JButton btnLocalPlane = createActionButton("+ Avión Local", new Color(2, 132, 199), onAddLocalPlane);
+        JButton btnRemotePlane = createActionButton("+ Avión Distribuido", new Color(126, 34, 206), onAddRemotePlane);
+        if (!hasRemoteDestinations) {
+            btnRemotePlane.setEnabled(false);
+            btnRemotePlane.setToolTipText("No hay destinos remotos configurados (ip:puerto)");
+        }
+
+        spawnButtons.add(btnClient);
+        spawnButtons.add(btnTerrorist);
+        spawnButtons.add(btnPolice);
+        spawnButtons.add(btnLocalPlane);
+        spawnButtons.add(btnRemotePlane);
+
+        JButton btnCredits = createActionButton("Créditos", new Color(180, 83, 9), onCredits);
+        JPanel rightWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        rightWrap.setOpaque(false);
+        rightWrap.add(btnCredits);
+
+        controlBar.add(spawnButtons, BorderLayout.CENTER);
+        controlBar.add(rightWrap, BorderLayout.EAST);
+
         canvasFrame.add(topBar, BorderLayout.NORTH);
         canvasFrame.add(this, BorderLayout.CENTER);
+        canvasFrame.add(controlBar, BorderLayout.SOUTH);
         canvasFrame.setBounds(x, y, width, height);
 
         canvasFrame.addWindowListener(new WindowAdapter() {
@@ -154,6 +191,20 @@ public class SimulatorInterface extends Canvas implements Runnable {
         canvasThread = new Thread(this, "Thread-Canvas-SimulatorInterface");
         canvasThread.setDaemon(true);
         canvasThread.start();
+    }
+
+    private JButton createActionButton(String text, Color bg, Runnable action) {
+        JButton btn = new JButton(text);
+        btn.setFont(new Font("SansSerif", Font.BOLD, 11));
+        btn.setBackground(bg);
+        btn.setForeground(Color.WHITE);
+        btn.setFocusPainted(false);
+        btn.addActionListener(e -> {
+            if (action != null) {
+                action.run();
+            }
+        });
+        return btn;
     }
 
     public void stopCanvasWindowThread() {
