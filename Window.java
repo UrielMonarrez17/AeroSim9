@@ -196,15 +196,15 @@ public class Window extends JFrame {
         }
 
         Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
-        int scrW = Math.max(1280, screen.width);
+        int scrW = Math.max(1340, screen.width);
         int scrH = Math.max(760, screen.height - 50);
-        int leftW = (int) (scrW * 0.53);
+        int leftW = (int) (scrW * 0.58);
         int rightW = scrW - leftW - 15;
         int tableH = scrH / 3;
 
-        // Ventana de Simulacion Grafica 
+        // Ventana de Simulacion Grafica
         simulatorCanvas = new SimulatorInterface();
-        simulatorCanvas.bindSimulation(securityArea, localTower, allClients, allPolice);
+        simulatorCanvas.bindSimulation(securityArea, localTower, remoteTower, allClients, allPolice, allAirplanes);
         updateClockLabel();
         simulatorCanvas.startCanvasWindowThread(
                 5, 5, leftW, scrH,
@@ -294,6 +294,7 @@ public class Window extends JFrame {
                 currentHour, currentShiftNumber, 8 - hoursInCurrentShift);
         if (simulatorCanvas != null) {
             simulatorCanvas.setClockText(text);
+            simulatorCanvas.setShiftProgress(currentShiftNumber, hoursInCurrentShift);
         }
     }
 
