@@ -2,7 +2,7 @@
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Dimension;
+import java.awt.Dimension; 
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
@@ -59,6 +59,7 @@ public class Window extends JFrame {
     }
 
     // Ventana de Configuracion de Entradas
+
     public static void showConfigurationWindow() {
         JFrame cfgFrame = new JFrame("AeroSim9 - Configuración de Entradas del Simulador");
         cfgFrame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
@@ -154,6 +155,8 @@ public class Window extends JFrame {
         body.add(network, BorderLayout.SOUTH);
         cfgFrame.add(body, BorderLayout.CENTER);
 
+        /*Se configuran los elementos del enum para tener los parametros con los cuales
+        vamos a crear a los agentes*/
         JButton btnStart = new JButton("Iniciar Simulación");
         btnStart.setFont(new Font("SansSerif", Font.BOLD, 13));
         btnStart.setBackground(new Color(37, 99, 235));
@@ -215,7 +218,9 @@ public class Window extends JFrame {
 
     // Conexion con los agentes y apertura de ventanas
     private void startSimulation() throws IOException {
+        //Se configuran los Buffers y agentes con los valores
         securityArea = new SecurityArea(SimConfig.WAITING_ROOM.getValue(), SimConfig.INTERROGATION_ROOM.getValue());
+        
         localTower = new ControlTower(nodeName, SimConfig.TOWER_RUNWAY.getValue(),
                 SimConfig.TOWER_COORD_MS.getValue(), SimConfig.BRIDGE_CROSSING_MS.getValue(),
                 SimConfig.NETWORK_RETRY_MS.getValue(), SimConfig.NETWORK_MAX_FAILURES.getValue());
@@ -235,6 +240,7 @@ public class Window extends JFrame {
             spawnAirplane();
         }
 
+        //Width and Height of the screen toolkit make the connection
         Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
         int scrW = Math.max(1340, screen.width);
         int scrH = Math.max(760, screen.height - 50);
@@ -434,13 +440,17 @@ public class Window extends JFrame {
             }
             String host = parts[0].trim();
             int port = Integer.parseInt(parts[1].trim());
+            //Verifica si es un puerto valido
             if (port < 1 || port > 65535) {
                 throw new IllegalArgumentException("Puerto fuera de rango en el destino: " + text);
             }
+            //Verifica que no apunte a si mismo
             if ((host.equalsIgnoreCase("localhost") || host.equals("127.0.0.1"))
                     && port == SimConfig.NODE_PORT.getValue()) {
                 throw new IllegalArgumentException("El destino " + text + " es este mismo nodo.");
             }
+
+            //Añade la conexion
             parsed.add(InetSocketAddress.createUnresolved(host, port));
         }
         nodeName = name.trim();
