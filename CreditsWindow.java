@@ -7,10 +7,17 @@ import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.GridLayout;
+import java.awt.Image;
 import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.io.IOException;
+import java.net.URL;
+import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -134,10 +141,52 @@ public class CreditsWindow extends JFrame {
         infoCard.add(createInfoLabel("Profesor: ", "Juan Carlos López Pimentel"));
         infoCard.add(createInfoLabel("Fecha: ", "02/12/2026"));
 
+        body.add(createLogoCard());
+        body.add(Box.createRigidArea(new Dimension(0, 12)));
         body.add(teamCard);
         body.add(Box.createRigidArea(new Dimension(0, 12)));
         body.add(infoCard);
         return body;
+    }
+
+    private JPanel createLogoCard() {
+        JPanel logoCard = new JPanel(new BorderLayout());
+        logoCard.setBackground(Color.WHITE);
+        logoCard.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(203, 213, 225), 1),
+                BorderFactory.createEmptyBorder(6, 12, 6, 12)));
+
+        JLabel logoLabel = new JLabel("", SwingConstants.CENTER);
+        BufferedImage logo = loadLogoImage();
+        if (logo != null) {
+            int targetHeight = 110;
+            int targetWidth = Math.max(1, (int) Math.round((double) logo.getWidth() * targetHeight / logo.getHeight()));
+            Image scaled = logo.getScaledInstance(targetWidth, targetHeight, Image.SCALE_SMOOTH);
+            logoLabel.setIcon(new ImageIcon(scaled));
+        } else {
+            logoLabel.setText("Universidad Panamericana");
+            logoLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
+            logoLabel.setForeground(new Color(148, 120, 66));
+        }
+
+        logoCard.add(logoLabel, BorderLayout.CENTER);
+        return logoCard;
+    }
+
+    private BufferedImage loadLogoImage() {
+        File file = new File("assets", "LogoUP.jpg");
+        try {
+            if (file.isFile()) {
+                return ImageIO.read(file);
+            }
+            URL resource = CreditsWindow.class.getResource("/assets/LogoUP.jpg");
+            if (resource != null) {
+                return ImageIO.read(resource);
+            }
+        } catch (IOException ignored) {
+            // Si falla la lectura del archivo, se muestra el texto de respaldo.
+        }
+        return null;
     }
 
     private JLabel createInfoLabel(String key, String value) {
