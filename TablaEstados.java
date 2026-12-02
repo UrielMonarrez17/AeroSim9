@@ -12,13 +12,12 @@ public class TablaEstados extends Tabla {
     private final List<Police> police;
     private final List<Airplane> localAirplanes;
     private final ControlTower localTower;
-    private final ControlTower remoteTower;
     private final int runwayM;
     private final int remotePort;
 
     // Conexion con los agentes
     public TablaEstados(List<Client> clients, List<Police> police, List<Airplane> localAirplanes,
-                        ControlTower localTower, ControlTower remoteTower,
+                        ControlTower localTower,
                         int runwayM, int remotePort,
                         int x, int y, int width, int height) {
         super(TITLE, HEADERS, x, y, width, height, 150);
@@ -26,7 +25,6 @@ public class TablaEstados extends Tabla {
         this.police = police;
         this.localAirplanes = localAirplanes;
         this.localTower = localTower;
-        this.remoteTower = remoteTower;
         this.runwayM = runwayM;
         this.remotePort = remotePort;
     }
@@ -35,8 +33,7 @@ public class TablaEstados extends Tabla {
     @Override
     protected List<Object[]> buildRows() {
         List<Airplane> airplanes = new ArrayList<>(localAirplanes);
-        airplanes.addAll(remoteTower.getReceivedAirplanes());
-        int distCount = 1 + localTower.getNetworkThreads().size() + remoteTower.getNetworkThreads().size();
+        airplanes.addAll(localTower.getReceivedAirplanes());
 
         List<Object[]> rows = new ArrayList<>();
         for (Client.Status st : Client.Status.values()) {
@@ -53,8 +50,12 @@ public class TablaEstados extends Tabla {
         }
         rows.add(new Object[]{"Torre de Control", localTower.getStatus().name(), 1,
                 "Pista (" + runwayM + " de 10)"});
-        rows.add(new Object[]{"Agente Distribuido", remoteTower.getStatus().name(),
-                distCount, "Socket TCP Puerto " + remotePort});
+        ControlTower.NetStatus net = localTower.getNetStatus();
+        for (ControlTower.NetStatus st : ControlTower.NetStatus.values()) {
+            rows.add(new Object[]{"Agente Distribuido", st.name(), st == net ? 1 : 0, netRegion(st)});
+        }
+        rows.add(new Object[]{"Cliente de Red", "SENDING", localTower.getActiveSends(),
+                "Total confirmados: " + localTower.getFlightsSent()});
         return rows;
     }
 
@@ -88,6 +89,17 @@ public class TablaEstados extends Tabla {
         }
     }
 
+    private String netRegion(ControlTower.NetStatus st) {
+        switch (st) {
+            case LISTENING: return "Escuchando en puerto " + remotePort;
+            case RECEIVING: return "Recibiendo FlightData";
+            case OK_SENT: return "Reservó pista. Total: " + localTower.getFlightsReceived();
+            case WAIT_SENT: return "Pista llena. Total: " + localTower.getFlightsHeld();
+            case REJECT_SENT: return "Mensaje inválido. Total: " + localTower.getFlightsRejected();
+            default: return "Servidor detenido";
+        }
+    }
+
     private String airplaneRegion(Airplane.Status st) {
         switch (st) {
             case WAITING_RUNWAY: return "Esperando Pista";
@@ -96,8 +108,13 @@ public class TablaEstados extends Tabla {
             case FLYING_LOCAL: return "Vuelo Local";
             case SERIALIZING: return "Serializando Estado";
             case IN_TRANSIT: return "Transmitiendo por Red";
+            case WAITING_LANDING: return "Esperando Pista para Aterrizar";
+            case RETURNING: return "Regresando a su Base";
+            case PARKED: return "Estacionado (sin pista)";
+            case FLIGHT_CANCELLED: return "Cancelado: destino no disponible";
+            case UNCONFIRMED: return "Enviado sin confirmación";
             case LANDING:
-            case DISEMBARKING: return "Pista Nodo Remoto";
+            case DISEMBARKING: return "Pista (aterrizaje)";
             default: return "Vuelo Finalizado";
         }
     }

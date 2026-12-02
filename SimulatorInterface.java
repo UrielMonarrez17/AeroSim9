@@ -15,6 +15,8 @@ import java.awt.RenderingHints;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.geom.AffineTransform;
+import java.awt.geom.Path2D;
+import java.awt.geom.AffineTransform;
 import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Point2D;
@@ -24,8 +26,10 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Random;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
@@ -45,6 +49,7 @@ public class SimulatorInterface extends Canvas implements Runnable {
     private List<Client> clients = new ArrayList<>();
     private List<Police> policeList = new ArrayList<>();
     private List<Airplane> airplanes = new ArrayList<>();
+    private final Map<Airplane, Integer> runwaySlots = new HashMap<>();
 
     private BufferedImage imgClient;
     private BufferedImage imgTerrorist;
@@ -1447,7 +1452,8 @@ public class SimulatorInterface extends Canvas implements Runnable {
                 if (!recentEnded.contains(p)) {
                     continue; // los turnos antiguos desaparecen sin amontonarse
 
-                                }float tx = L.rightX + L.rightW - 46;
+                }
+                float tx = L.rightX + L.rightW - 46;
                 float ty = L.restY + 52 + endedIdx * 34;
                 endedIdx++;
                 float[] pos = interpolatePosition(p.getName(), tx, ty);
@@ -1589,10 +1595,10 @@ public class SimulatorInterface extends Canvas implements Runnable {
         if (w.horizontalStep) {
             int nextCol;
             if (w.aisleCol == 0) {
-                nextCol = animRng.nextBoolean() ? 1 : 2; 
-            }else if (w.aisleCol == 2) {
-                nextCol = animRng.nextBoolean() ? 1 : 0; 
-            }else {
+                nextCol = animRng.nextBoolean() ? 1 : 2;
+            } else if (w.aisleCol == 2) {
+                nextCol = animRng.nextBoolean() ? 1 : 0;
+            } else {
                 nextCol = animRng.nextBoolean() ? 0 : 2;
             }
             w.aisleCol = nextCol;
@@ -1919,20 +1925,259 @@ public class SimulatorInterface extends Canvas implements Runnable {
 
         g2.drawImage(imgPolice, x, barY + 6, 22, 22, null);
         g2.setColor(new Color(147, 197, 253));
-        g2.drawString("Policía (8h)", x + 25, cy);
-        x += 96;
+        g2.drawString("Policía (Turno 8h)", 310, barY + 25);
 
-        g2.drawImage(imgAirplane, x, barY + 7, 28, 20, null);
-        g2.setColor(new Color(186, 230, 253));
-        g2.drawString("Avión", x + 31, cy);
-        x += 74;
+        String signal = securityArea != null ? securityArea.getLastSuspectSignal() : "Sin alertas";
+        g2.setColor(new Color(250, 204, 21));
+        g2.setFont(new Font("SansSerif", Font.BOLD, 10));
+        g2.drawString(signal, 430, barY + 25);
+    }
 
-        g2.drawImage(imgControlTower, x, barY + 6, 22, 22, null);
-        g2.setColor(new Color(134, 239, 172));
-        g2.drawString("Torre Control", x + 25, cy);
-        x += 104;
+    // ===== Campo aereo: torre, agente distribuido, pista, vuelos, red y hangar =====
+    private void drawAirfield(Graphics2D g2, int w, int top, int h) {
+        int gap = 8, leftW = 190, x = 12 + leftW + gap;
+        int areaW = w - x - 12;
+        int rowH = (h - gap) / 2;
+        int rowB = top + rowH + gap;
+        int skyW = (areaW - gap) / 2, runwayW = (areaW - gap) * 62 / 100;
+        int netX = x + skyW + gap, hangarX = x + runwayW + gap;
+        int netW = areaW - skyW - gap, hangarW = areaW - runwayW - gap;
 
-        g2.setColor(new Color(216, 180, 254));
-        g2.drawString("■ Nodo Remoto TCP", x, cy);
+        List<Airplane> all = new ArrayList<>(airplanes);
+        all.addAll(localTower.getReceivedAirplanes());
+        List<Airplane> onRunway = localTower.getRunwaySnapshot();
+        List<Airplane> sky = new ArrayList<>(), net = new ArrayList<>(), hangar = new ArrayList<>();
+        Set<String> alive = new HashSet<>();
+        for (Airplane p : all) {
+            if (p.isDone() || onRunway.contains(p)) {
+                continue;
+            }
+            switch (p.getStatus()) {
+                case TAKING_OFF, FLYING_LOCAL, WAITING_LANDING ->
+                    sky.add(p);
+                case SERIALIZING, IN_TRANSIT, RETURNING ->
+                    net.add(p);
+                default ->
+                    hangar.add(p); // PARKED, WAITING_RUNWAY
+            }
+        }
+
+        // Torre y agente distribuido
+        ControlTower.Status ts = localTower.getStatus();
+        boolean holding = ts == ControlTower.Status.HOLDING;
+        drawZoneBox(g2, 12, top, leftW, rowH, "6. Torre " + fit(g2, localTower.getCode(), 80),
+                "Aviones esperando pista: " + localTower.getPlanesWaitingRunway(),
+                holding ? new Color(254, 243, 199) : Color.WHITE,
+                holding ? new Color(217, 119, 6) : new Color(100, 116, 139), null);
+        drawTower(g2, 18, top + 6, holding);
+        drawPill(g2, ts.name(), 22, top + rowH - 26, holding ? new Color(217, 119, 6) : new Color(51, 65, 85));
+
+        ControlTower.NetStatus ns = localTower.getNetStatus();
+        Color nc = switch (ns) {
+            case OK_SENT ->
+                new Color(22, 163, 74);
+            case WAIT_SENT ->
+                new Color(217, 119, 6);
+            case REJECT_SENT, STOPPED ->
+                new Color(220, 38, 38);
+            default ->
+                new Color(8, 145, 178);
+        };
+        drawZoneBox(g2, 12, rowB, leftW, rowH, "7. Agente Distribuido",
+                "OK " + localTower.getFlightsReceived() + " | WAIT " + localTower.getFlightsHeld()
+                + " | REJECT " + localTower.getFlightsRejected(), new Color(236, 254, 255), nc, null);
+        g2.setColor(nc);
+        g2.fillOval(22, rowB + 10, 14, 14);
+        drawPill(g2, ns.name(), 22, rowB + 38, nc);
+        g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
+        g2.setColor(new Color(51, 65, 85));
+        if (rowH > 92) {
+            g2.drawString(fit(g2, localTower.getLastReceivedText(), leftW - 22), 22, rowB + 72);
+        }
+
+        // Zonas
+        drawZoneBox(g2, x, top, skyW, rowH, "8. Vuelos locales (" + sky.size() + ")",
+                "Volando o esperando pista para aterrizar", new Color(224, 242, 254), new Color(14, 165, 233), null);
+        g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
+        drawZoneBox(g2, netX, top, netW, rowH, "9. Red TCP: otros nodos (" + net.size() + ")",
+                fit(g2, "Enviados: " + localTower.getFlightsSent() + " | " + localTower.getLastSentText(), netW - 44),
+                new Color(243, 232, 255), new Color(147, 51, 234), null);
+        int m = localTower.getRunwayCapacity();
+        drawZoneBox(g2, x, rowB, runwayW, rowH,
+                String.format("10. Pista (Búfer %d / %d)", onRunway.size(), m),
+                "m = " + m + " de " + ControlTower.MAX_RUNWAY,
+                new Color(226, 232, 240), new Color(71, 85, 105), null);
+        drawZoneBox(g2, hangarX, rowB, hangarW, rowH, "11. Sin pista (" + hangar.size() + ")",
+                "Estacionados o pidiendo pista", new Color(254, 252, 232), new Color(202, 138, 4), null);
+
+        // Lugares de la pista: cada avion conserva el suyo mientras la ocupa
+        runwaySlots.keySet().retainAll(onRunway);
+        for (Airplane p : onRunway) {
+            for (int i = 0; i < m && !runwaySlots.containsKey(p); i++) {
+                if (!runwaySlots.containsValue(i)) {
+                    runwaySlots.put(p, i);
+                }
+            }
+        }
+        int cols = m <= 5 ? m : 5, rows = (m + 4) / 5;
+        int slotW = (runwayW - 16) / cols, slotH = (rowH - 42) / rows;
+        for (int i = 0; i < m; i++) {
+            int sx = x + 8 + (i % cols) * slotW, sy = rowB + 37 + (i / cols) * slotH;
+            g2.setColor(new Color(71, 85, 105));
+            g2.fillRoundRect(sx + 2, sy + 1, slotW - 4, slotH - 3, 8, 8);
+            g2.setColor(new Color(203, 213, 225));
+            g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1, new float[]{8f, 6f}, 0));
+            g2.drawLine(sx + 8, sy + slotH - 8, sx + slotW - 8, sy + slotH - 8);
+        }
+        g2.setStroke(new BasicStroke(1f));
+        for (Map.Entry<Airplane, Integer> en : runwaySlots.entrySet()) {
+            int i = en.getValue();
+            drawPlane(g2, en.getKey(), x + 8 + (i % cols) * slotW + slotW / 2f,
+                    rowB + 37 + (i / cols) * slotH + slotH / 2f - 2, slotW - 8, slotH, alive);
+        }
+        drawPlaneGroup(g2, sky, x, top, skyW, rowH, true, alive);
+        drawPlaneGroup(g2, net, netX, top, netW, rowH, true, alive);
+        drawPlaneGroup(g2, hangar, hangarX, rowB, hangarW, rowH, false, alive);
+        agentPositions.keySet().removeIf(k -> k.startsWith("plane:") && !alive.contains(k));
+    }
+
+    // Reparte aviones en una zona; los que no caben se resumen como "+N"
+    private void drawPlaneGroup(Graphics2D g2, List<Airplane> group, int x, int y, int w, int h,
+            boolean moving, Set<String> alive) {
+        int cellW = 92, cellH = 44;
+        int cols = Math.max(1, (w - 12) / cellW), rows = Math.max(1, (h - 38) / cellH);
+        int fits = cols * rows;
+        for (int i = 0; i < group.size() && i < fits; i++) {
+            float sway = moving ? (float) Math.sin(animTick * 0.12 + i) * 7 : 0;
+            drawPlane(g2, group.get(i), x + 6 + (i % cols) * cellW + cellW / 2f + sway,
+                    y + 38 + (i / cols) * cellH + cellH / 2f - 3, cellW - 4, cellH, alive);
+        }
+        if (group.size() > fits) {
+            drawPill(g2, "+" + (group.size() - fits), x + w - 40, y + 6, new Color(51, 65, 85));
+        }
+    }
+
+    private void drawPlane(Graphics2D g2, Airplane p, float cx, float cy, int maxW, int maxH, Set<String> alive) {
+        String key = "plane:" + System.identityHashCode(p);
+        alive.add(key);
+        float[] pos = interpolatePosition(key, cx, cy);
+        Airplane.Status st = p.getStatus();
+        Color color = switch (st) {
+            case LOADING, DISEMBARKING ->
+                new Color(37, 99, 235);
+            case FLYING_LOCAL, TAKING_OFF ->
+                new Color(2, 132, 199);
+            case SERIALIZING, IN_TRANSIT ->
+                new Color(126, 34, 206);
+            case WAITING_LANDING, WAITING_RUNWAY ->
+                new Color(217, 119, 6);
+            case LANDING ->
+                new Color(22, 163, 74);
+            default ->
+                new Color(100, 116, 139);
+        };
+        boolean small = maxH < 44;
+        AffineTransform saved = g2.getTransform();
+        g2.translate(pos[0], pos[1] - (small ? 5 : 9));
+        if (small) {
+            g2.scale(0.7, 0.7);
+        }
+        Path2D body = new Path2D.Float();
+        body.moveTo(17, 0);
+        body.curveTo(13, -4, 6, -4, 3, -4);
+        body.lineTo(-5, -13);
+        body.lineTo(-9, -13);
+        body.lineTo(-5, -4);
+        body.lineTo(-12, -3);
+        body.lineTo(-16, -8);
+        body.lineTo(-18, -8);
+        body.lineTo(-16, 0);
+        body.lineTo(-18, 8);
+        body.lineTo(-16, 8);
+        body.lineTo(-12, 3);
+        body.lineTo(-5, 4);
+        body.lineTo(-9, 13);
+        body.lineTo(-5, 13);
+        body.lineTo(3, 4);
+        body.curveTo(6, 4, 13, 4, 17, 0);
+        body.closePath();
+        g2.setColor(Color.WHITE);
+        g2.setStroke(new BasicStroke(2f));
+        g2.draw(body);
+        g2.setColor(color);
+        g2.fill(body);
+        g2.setTransform(saved);
+
+        String text = p.getName().replace("Avion-", "A") + " " + shortPlaneStatus(st);
+        if (p.usesSeats()) {
+            text += " " + p.getPassengerCount() + "/" + p.getSeats();
+        }
+        g2.setFont(new Font("SansSerif", Font.BOLD, 9));
+        if (p.usesSeats() && g2.getFontMetrics().stringWidth(text) > maxW - 8) { // sin espacio: solo asientos
+            text = p.getName().replace("Avion-", "A") + " " + p.getPassengerCount() + "/" + p.getSeats();
+        }
+        text = fit(g2, text, maxW - 8);
+        int tw = g2.getFontMetrics().stringWidth(text) + 6;
+        drawPill(g2, text, (int) pos[0] - tw / 2, (int) pos[1] + (small ? 1 : 6), color);
+    }
+
+    private String shortPlaneStatus(Airplane.Status st) {
+        return switch (st) {
+            case WAITING_RUNWAY ->
+                "PIDE";
+            case LOADING ->
+                "CARGA";
+            case TAKING_OFF ->
+                "DESPEGA";
+            case FLYING_LOCAL ->
+                "VUELA";
+            case SERIALIZING, IN_TRANSIT ->
+                "ENVIA";
+            case WAITING_LANDING ->
+                "ESPERA";
+            case LANDING ->
+                "ATERRIZA";
+            case DISEMBARKING ->
+                "BAJAN";
+            case RETURNING ->
+                "REGRESA";
+            case PARKED ->
+                "PARADO";
+            default ->
+                "FIN";
+        };
+    }
+
+    private void drawPill(Graphics2D g2, String text, int x, int y, Color color) {
+        g2.setFont(new Font("SansSerif", Font.BOLD, 9));
+        int tw = g2.getFontMetrics().stringWidth(text) + 6;
+        g2.setColor(color);
+        g2.fillRoundRect(x, y, tw, 12, 6, 6);
+        g2.setColor(Color.WHITE);
+        g2.drawString(text, x + 3, y + 9);
+    }
+
+    // Recorta un texto con "..." para que no se salga de su caja
+    private String fit(Graphics2D g2, String text, int maxW) {
+        FontMetrics fm = g2.getFontMetrics();
+        if (fm.stringWidth(text) <= maxW) {
+            return text;
+        }
+        String cut = text;
+        while (!cut.isEmpty() && fm.stringWidth(cut + "...") > maxW) {
+            cut = cut.substring(0, cut.length() - 1);
+        }
+        return cut + "...";
+    }
+
+    private void drawTower(Graphics2D g2, int x, int y, boolean alert) {
+        g2.setColor(new Color(71, 85, 105));
+        g2.fillRect(x + 9, y + 12, 8, 18);
+        g2.setColor(alert ? new Color(217, 119, 6) : new Color(14, 165, 233));
+        g2.fillRoundRect(x + 2, y + 3, 22, 10, 4, 4);
+        g2.setColor(new Color(220, 38, 38));
+        if (animTick % 20 < 10) {
+            g2.fillOval(x + 11, y - 2, 4, 4);
+        }
     }
 }

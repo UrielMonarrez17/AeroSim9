@@ -11,7 +11,8 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Toolkit;
 import java.io.IOException;
-import java.net.ServerSocket;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -29,8 +30,12 @@ import javax.swing.border.TitledBorder;
 public class Window extends JFrame {
 
     private SecurityArea securityArea;
-    private ControlTower localTower, remoteTower;
-    private int remotePort = 5099;
+    private ControlTower localTower;
+
+    // Identidad de este nodo (aeropuerto) y los otros nodos a los que puede enviar aviones
+    static String nodeName = "CDMX";
+    static String destinationsText = "";
+    private static List<InetSocketAddress> destinations = List.of();
 
     private final List<Client> allClients = new CopyOnWriteArrayList<>();
     private final List<Police> allPolice = new CopyOnWriteArrayList<>();
@@ -47,7 +52,7 @@ public class Window extends JFrame {
     private TablaEstados bpmnStateWindow;
     private Timer clockHourTimer;
 
-    public Window() {
+    public Window() throws IOException {
         super("AeroSim9 - Controlador de Simulación");
         this.currentHour = SimConfig.START_HOUR.getValue();
         startSimulation();
@@ -127,9 +132,27 @@ public class Window extends JFrame {
             addConfigRow(right, i, (String) rightRows[i][0], (Component) rightRows[i][1], (String) rightRows[i][2]);
         }
 
+        JPanel network = new JPanel(new GridBagLayout());
+        network.setBorder(createSectionBorder("3. Nodo distribuido (este aeropuerto)"));
+        JTextField tfNode = new JTextField(nodeName, 12);
+        JTextField tfPort = createField(SimConfig.NODE_PORT, 6);
+        JTextField tfDest = new JTextField(destinationsText, 28);
+        JTextField tfRemote = createField(SimConfig.REMOTE_PERCENT, 5);
+        addConfigRow(network, 0, "Nombre del nodo:", tfNode, "único por servidor");
+        addConfigRow(network, 1, "Puerto donde escucha:", tfPort, "TCP");
+        addConfigRow(network, 2, "Destinos (ip:puerto, ip:puerto):", tfDest, "vacío = solo vuelos locales");
+        JTextField tfRetry = createField(SimConfig.NETWORK_RETRY_MS, 6);
+        JTextField tfFailures = createField(SimConfig.NETWORK_MAX_FAILURES, 5);
+        addConfigRow(network, 3, "Vuelos remotos:", tfRemote, "%");
+        addConfigRow(network, 4, "Timer reintento de red:", tfRetry, "ms");
+        addConfigRow(network, 5, "Fallas antes de cancelar vuelo:", tfFailures, "seguidas (WAIT no cuenta)");
+
         center.add(left);
         center.add(right);
-        cfgFrame.add(center, BorderLayout.CENTER);
+        JPanel body = new JPanel(new BorderLayout());
+        body.add(center, BorderLayout.CENTER);
+        body.add(network, BorderLayout.SOUTH);
+        cfgFrame.add(body, BorderLayout.CENTER);
 
         JButton btnStart = new JButton("Iniciar Simulación");
         btnStart.setFont(new Font("SansSerif", Font.BOLD, 13));
@@ -156,9 +179,18 @@ public class Window extends JFrame {
                 SimConfig.TOWER_COORD_MS.setFromText(tfTowerMs.getText(), "Timer Torre");
                 SimConfig.BRIDGE_CROSSING_MS.setFromText(tfBridgeMs.getText(), "Timer Pasarela");
                 SimConfig.SIMULATED_HOUR_MS.setFromText(tfHourMs.getText(), "Timer 1 hora simulada");
+                SimConfig.NODE_PORT.setFromText(tfPort.getText(), "Puerto del nodo");
+                SimConfig.REMOTE_PERCENT.setFromText(tfRemote.getText(), "Porcentaje de vuelos remotos");
+                SimConfig.NETWORK_RETRY_MS.setFromText(tfRetry.getText(), "Timer reintento de red");
+                SimConfig.NETWORK_MAX_FAILURES.setFromText(tfFailures.getText(), "Fallas antes de cancelar");
+                setNode(tfNode.getText(), tfDest.getText());
 
-                cfgFrame.dispose();
                 new Window();
+                cfgFrame.dispose();
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(cfgFrame, "No se pudo abrir el puerto "
+                        + SimConfig.NODE_PORT.getValue() + ": " + ex.getMessage(),
+                        "Puerto del nodo", JOptionPane.ERROR_MESSAGE);
             } catch (IllegalArgumentException ex) {
                 JOptionPane.showMessageDialog(cfgFrame, ex.getMessage(),
                         "Validación de Datos", JOptionPane.WARNING_MESSAGE);
@@ -174,20 +206,14 @@ public class Window extends JFrame {
     }
 
     // Conexion con los agentes y apertura de ventanas
-    private void startSimulation() {
+    private void startSimulation() throws IOException {
         securityArea = new SecurityArea(SimConfig.WAITING_ROOM.getValue(), SimConfig.INTERROGATION_ROOM.getValue());
-        localTower = new ControlTower("CDMX", SimConfig.TOWER_RUNWAY.getValue(),
-                SimConfig.TOWER_COORD_MS.getValue(), SimConfig.BRIDGE_CROSSING_MS.getValue(), 400);
-        remoteTower = new ControlTower("NODO-REMOTO", Math.max(1, SimConfig.TOWER_RUNWAY.getValue()),
-                SimConfig.TOWER_COORD_MS.getValue(), SimConfig.BRIDGE_CROSSING_MS.getValue(), 400);
-
-        remotePort = findAvailablePort(5099);
-        try {
-            remoteTower.startServer(remotePort);
-        } catch (IOException ignored) {
-        }
+        localTower = new ControlTower(nodeName, SimConfig.TOWER_RUNWAY.getValue(),
+                SimConfig.TOWER_COORD_MS.getValue(), SimConfig.BRIDGE_CROSSING_MS.getValue(),
+                SimConfig.NETWORK_RETRY_MS.getValue(), SimConfig.NETWORK_MAX_FAILURES.getValue());
+        localTower.setArrivalListener(allClients::add); // pasajeros que reviven aqui
+        localTower.startServer(SimConfig.NODE_PORT.getValue()); // si el puerto falla, no arranca nada
         localTower.start();
-        remoteTower.start();
 
         spawnPoliceShift(SimConfig.NUM_POLICE.getValue(), currentShiftNumber);
         spawnClients(SimConfig.NUM_CLIENTS.getValue());
@@ -216,14 +242,14 @@ public class Window extends JFrame {
 
         // Tabla de Estados de los Threads
         threadStateWindow = new ThreadStateTable(
-                allClients, allPolice, allAirplanes, localTower, remoteTower,
+                allClients, allPolice, allAirplanes, localTower,
                 leftW + 10, 5, rightW, tableH - 4
         );
         threadStateWindow.startWindowThread("Thread-Tabla-Threads");
 
         // Tabla General de Agentes y Bufers
         generalTotalsWindow = new TablaGeneral(
-                securityArea, localTower, remoteTower,
+                securityArea, localTower,
                 allClients, allPolice, activeShiftPolice, allAirplanes,
                 () -> currentShiftNumber,
                 leftW + 10, 5 + tableH, rightW, tableH - 4
@@ -232,8 +258,8 @@ public class Window extends JFrame {
 
         // Tabla de Estados de los Agentes
         bpmnStateWindow = new TablaEstados(
-                allClients, allPolice, allAirplanes, localTower, remoteTower,
-                SimConfig.TOWER_RUNWAY.getValue(), remotePort,
+                allClients, allPolice, allAirplanes, localTower,
+                SimConfig.TOWER_RUNWAY.getValue(), SimConfig.NODE_PORT.getValue(),
                 leftW + 10, 5 + tableH * 2, rightW, tableH - 4
         );
         bpmnStateWindow.startWindowThread("Thread-Tabla-Estados");
@@ -274,9 +300,15 @@ public class Window extends JFrame {
         int id = nextAirplaneId++;
         Airplane plane = new Airplane(id, localTower, SimConfig.AIRPLANE_SEATS.getValue(),
                 SimConfig.AIRPLANE_LOAD_MS.getValue(), SimConfig.AIRPLANE_FLIGHT_MS.getValue(),
-                (id % 2 == 0) ? "localhost" : null, remotePort);
+                this::nextDestination);
         allAirplanes.add(plane);
         plane.start();
+    }
+
+    // En cada vuelo sortea si sale a otro nodo y, si hay varios, a cual (null = local)
+    private InetSocketAddress nextDestination() {
+        return !destinations.isEmpty() && random.nextInt(100) < SimConfig.REMOTE_PERCENT.getValue()
+                ? destinations.get(random.nextInt(destinations.size())) : null;
     }
 
     private void triggerPoliceShiftChange() {
@@ -290,8 +322,8 @@ public class Window extends JFrame {
     }
 
     private void updateClockLabel() {
-        String text = String.format("Hora Aeropuerto: %02d:00 hrs | Turno #%d (Faltan %dh)",
-                currentHour, currentShiftNumber, 8 - hoursInCurrentShift);
+        String text = String.format("%s:%d | Hora Aeropuerto: %02d:00 hrs | Turno #%d (Faltan %dh)",
+                nodeName, SimConfig.NODE_PORT.getValue(), currentHour, currentShiftNumber, 8 - hoursInCurrentShift);
         if (simulatorCanvas != null) {
             simulatorCanvas.setClockText(text);
             simulatorCanvas.setShiftProgress(currentShiftNumber, hoursInCurrentShift);
@@ -323,25 +355,44 @@ public class Window extends JFrame {
         for (Airplane plane : allAirplanes) {
             plane.interrupt();
         }
+        for (Airplane plane : localTower.getReceivedAirplanes()) {
+            plane.interrupt();
+        }
         if (localTower != null) {
             localTower.shutdown();
-        }
-        if (remoteTower != null) {
-            remoteTower.shutdown();
         }
         dispose();
     }
 
-    private static int findAvailablePort(int preferred) {
-        try (ServerSocket ss = new ServerSocket(preferred)) {
-            return ss.getLocalPort();
-        } catch (IOException e) {
-            try (ServerSocket ss = new ServerSocket(0)) {
-                return ss.getLocalPort();
-            } catch (IOException ex) {
-                return preferred;
-            }
+    // Valida y guarda el nombre del nodo y la lista de destinos "ip:puerto, ip:puerto"
+    static void setNode(String name, String destText) {
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("El nombre del nodo no puede ir vacío.");
         }
+        List<InetSocketAddress> parsed = new ArrayList<>();
+        for (String item : destText.split(",")) {
+            String text = item.trim();
+            if (text.isEmpty()) {
+                continue;
+            }
+            String[] parts = text.split(":");
+            if (parts.length != 2 || parts[0].isBlank() || !parts[1].trim().matches("\\d{1,5}")) {
+                throw new IllegalArgumentException("Destino inválido: " + text + " (se espera ip:puerto)");
+            }
+            String host = parts[0].trim();
+            int port = Integer.parseInt(parts[1].trim());
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("Puerto fuera de rango en el destino: " + text);
+            }
+            if ((host.equalsIgnoreCase("localhost") || host.equals("127.0.0.1"))
+                    && port == SimConfig.NODE_PORT.getValue()) {
+                throw new IllegalArgumentException("El destino " + text + " es este mismo nodo.");
+            }
+            parsed.add(InetSocketAddress.createUnresolved(host, port));
+        }
+        nodeName = name.trim();
+        destinationsText = destText;
+        destinations = parsed;
     }
 
     private static JTextField createField(SimConfig cfg, int cols) {
