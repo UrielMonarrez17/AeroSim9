@@ -11,7 +11,6 @@ public class TablaGeneral extends Tabla {
 
     private final SecurityArea security;
     private final ControlTower localTower;
-    private final ControlTower remoteTower;
     private final List<Client> clients;
     private final List<Police> allPolice;
     private final List<Police> activePolice;
@@ -20,7 +19,7 @@ public class TablaGeneral extends Tabla {
 
     // Conexion con los agentes y recursos compartidos
     public TablaGeneral(SecurityArea security,
-                        ControlTower localTower, ControlTower remoteTower,
+                        ControlTower localTower,
                         List<Client> clients, List<Police> allPolice,
                         List<Police> activePolice, List<Airplane> localAirplanes,
                         IntSupplier currentShiftSupplier,
@@ -28,7 +27,6 @@ public class TablaGeneral extends Tabla {
         super(TITLE, HEADERS, x, y, width, height, 150);
         this.security = security;
         this.localTower = localTower;
-        this.remoteTower = remoteTower;
         this.clients = clients;
         this.allPolice = allPolice;
         this.activePolice = activePolice;
@@ -41,17 +39,14 @@ public class TablaGeneral extends Tabla {
     @Override
     protected List<Object[]> buildRows() {
         List<Airplane> planes = new ArrayList<>(localAirplanes);
-        planes.addAll(remoteTower.getReceivedAirplanes());
+        planes.addAll(localTower.getReceivedAirplanes());
 
         List<Thread> distributedThreads = new ArrayList<>();
-        distributedThreads.add(remoteTower);
         distributedThreads.addAll(localTower.getNetworkThreads());
-        distributedThreads.addAll(remoteTower.getNetworkThreads());
 
         long terrorists = clients.stream().filter(Client::isTerrorist).count();
         List<Airplane> activePlanes = planes.stream()
-                .filter(p -> p.getStatus() != Airplane.Status.WAITING_RUNWAY
-                        && p.getStatus() != Airplane.Status.FINISHED)
+                .filter(Airplane::usesSeats)
                 .toList();
         int seatsOccupied = activePlanes.stream().mapToInt(Airplane::getPassengerCount).sum();
         int activeSeatCapacity = Math.max(SimConfig.AIRPLANE_SEATS.getValue(),
@@ -67,13 +62,15 @@ public class TablaGeneral extends Tabla {
                 String.format("Hay %d agentes (%d activos en Turno #%d, %d fin de turno)",
                         allPolice.size(), activePolice.size(), currentShift, allPolice.size() - activePolice.size())});
         rows.add(new Object[]{"Agente", "Agente <Avión>",
-                String.format("Hay %d agentes (%d recibidos en nodo remoto)",
-                        planes.size(), remoteTower.getReceivedAirplanes().size())});
+                String.format("Hay %d (%d de otros nodos; envíos fallidos: %d, sin confirmar: %d)",
+                        planes.size(), localTower.getReceivedAirplanes().size(),
+                        localTower.getFlightsFailed(), localTower.getFlightsUnconfirmed())});
         rows.add(new Object[]{"Agente", "Agente <Torre de Control>",
                 String.format("Hay 1 agente local (%s)", localTower.getCode())});
         rows.add(new Object[]{"Agente", "Agente <Distribuido>",
-                String.format("Hay %d hilos (vuelos recibidos: %d, en espera TCP: %d)",
-                        distributedThreads.size(), remoteTower.getFlightsReceived(), remoteTower.getFlightsHeld())});
+                String.format("Hay %d hilos (env: %d, rec: %d, WAIT: %d)",
+                        distributedThreads.size(), localTower.getFlightsSent(),
+                        localTower.getFlightsReceived(), localTower.getFlightsHeld())});
 
         rows.add(new Object[]{"Espera Búfer", "Búfer <Sala de Espera>",
                 String.format("Hay %d agentes esperando por entrar", security.getWaitingToEnterCount())});

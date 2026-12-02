@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayDeque;
@@ -13,9 +14,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /**
  * Agente Torre de Control. Cada recurso compartido tiene su propio cerrojo:
@@ -26,6 +31,15 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public class ControlTower extends Thread {
     public static final int MAX_RUNWAY = 10;
+    private static final int MAX_CONNECTIONS = 32;
+    private static final int CONNECT_TIMEOUT = 2000, READ_TIMEOUT = 5000;
+
+    /** Estados del Agente Distribuido (el servidor de este nodo), como en el BPMN. */
+    public enum NetStatus { LISTENING, RECEIVING, OK_SENT, WAIT_SENT, REJECT_SENT, STOPPED }
+    private static final long EVENT_VISIBLE_NANOS = 800_000_000L;
+
+    /** Como termino un envio: aceptado, nunca llego, o se perdio la respuesta y no se sabe. */
+    enum Delivery { ACCEPTED, FAILED, UNCONFIRMED }
 
     public enum Status { MONITORING, HOLDING, ASSIGNING_RUNWAY, AUTHORIZING_TAKEOFF, STOPPED }
 
@@ -54,15 +68,32 @@ public class ControlTower extends Thread {
     private volatile Thread serverThread;
     private final List<Thread> networkClientThreads = new ArrayList<>();
     private final List<Airplane> receivedAirplanes = new ArrayList<>();
+    private final Set<Thread> connectionThreads = ConcurrentHashMap.newKeySet();
+    private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
+    private final Set<String> acceptedFlights = new HashSet<>(); // protegido por runwayLock
+    private final int maxFailures;
     private final AtomicInteger flightsSent = new AtomicInteger();
     private final AtomicInteger flightsReceived = new AtomicInteger();
     private final AtomicInteger flightsHeld = new AtomicInteger();
+    private final AtomicInteger flightsFailed = new AtomicInteger();
+    private final AtomicInteger flightsUnconfirmed = new AtomicInteger();
+    private final AtomicInteger flightsRejected = new AtomicInteger();
+    private record NetEvent(NetStatus status, long nanos, String text) { }
+    private volatile NetEvent lastReceived = null;
+    private volatile String lastSent = "Sin envios";
+    private volatile Consumer<Client> arrivalListener = c -> { };
 
     public ControlTower(String code, int runwayCapacity, long coordinationMillis,
                         long bridgeMillis, long retryMillis) {
+        this(code, runwayCapacity, coordinationMillis, bridgeMillis, retryMillis, 10);
+    }
+
+    /** maxFailures: fallas de conexion seguidas antes de rendirse (un WAIT no cuenta como falla). */
+    public ControlTower(String code, int runwayCapacity, long coordinationMillis,
+                        long bridgeMillis, long retryMillis, int maxFailures) {
         super("Torre-" + code);
         if (runwayCapacity < 1 || runwayCapacity > MAX_RUNWAY || coordinationMillis < 0
-                || bridgeMillis < 0 || retryMillis < 1) {
+                || bridgeMillis < 0 || retryMillis < 1 || maxFailures < 1) {
             throw new IllegalArgumentException("Configuracion de torre invalida");
         }
         this.code = code;
@@ -70,6 +101,7 @@ public class ControlTower extends Thread {
         this.coordinationMillis = coordinationMillis;
         this.bridgeMillis = bridgeMillis;
         this.retryMillis = retryMillis;
+        this.maxFailures = maxFailures;
     }
 
     // ===================================================================
@@ -185,6 +217,11 @@ public class ControlTower extends Thread {
             bridgeLock.unlock();
         }
 
+        awaitLanding(client);
+    }
+
+    /** Hilo del CLIENTE: duerme a bordo hasta que su avion aterrice. */
+    void awaitLanding(Client client) throws InterruptedException {
         gateLock.lockInterruptibly();
         try {
             while (client.getStatus() == Client.Status.ON_BOARD
@@ -208,6 +245,16 @@ public class ControlTower extends Thread {
             called.add(client);
             gateChanged.signalAll();
             return client;
+        } finally {
+            gateLock.unlock();
+        }
+    }
+
+    /** Hilo del AVION: estacionado (sin ocupar pista) hasta que haya alguien en la fila. */
+    void awaitPassengers() throws InterruptedException {
+        gateLock.lockInterruptibly();
+        try {
+            while (readyQueue.isEmpty()) gateChanged.await();
         } finally {
             gateLock.unlock();
         }
@@ -265,40 +312,90 @@ public class ControlTower extends Thread {
         server.start();
     }
 
+    /** Solo acepta conexiones; cada una se atiende en su propio hilo (el fork() del diagrama). */
     private void listen() {
         while (!serverSocket.isClosed()) {
-            try (Socket socket = serverSocket.accept()) {
-                socket.setSoTimeout(5000);
-                ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
-                // Solo acepta FlightData y Strings: no deserializa clases arbitrarias de la red.
-                in.setObjectInputFilter(ObjectInputFilter.Config.createFilter(
-                        "Airplane$FlightData;java.lang.String;maxdepth=3;!*"));
-                Airplane.FlightData data = (Airplane.FlightData) in.readObject();
-                Airplane arriving = reserveForArrival(data);
-                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-                out.writeUTF(arriving != null ? "OK" : "WAIT");
-                out.flush();
-                if (arriving != null) arriving.start();
-            } catch (IOException | ClassNotFoundException | ClassCastException e) {
+            try {
+                Socket socket = serverSocket.accept();
+                if (!connectionSlots.tryAcquire()) {
+                    socket.close(); // demasiadas conexiones: el emisor reintentara
+                    continue;
+                }
+                Thread handler = new Thread(() -> handle(socket), "TorreConexion-" + code);
+                handler.setDaemon(true);
+                connectionThreads.add(handler);
+                handler.start();
+            } catch (IOException e) {
                 if (serverSocket.isClosed()) return;
             }
         }
     }
 
-    /** Si hay cupo en pista, lo aparta para el vuelo que llega; si no, devuelve null. */
-    private Airplane reserveForArrival(Airplane.FlightData data) {
+    /** Atiende UNA conexion. Pase lo que pase aqui, TorreServidor sigue escuchando. */
+    private void handle(Socket socket) {
+        try (socket) {
+            socket.setSoTimeout(READ_TIMEOUT);
+            String answer;
+            try {
+                ObjectInputStream in = new ObjectInputStream(socket.getInputStream());
+                // Solo acepta FlightData y Strings, y con limite de tamano.
+                in.setObjectInputFilter(ObjectInputFilter.Config.createFilter(
+                        "maxdepth=3;maxarray=" + Airplane.MAX_SEATS + ";maxbytes=65536;"
+                                + "Airplane$FlightData;java.lang.String;!*"));
+                Airplane.FlightData data = (Airplane.FlightData) in.readObject();
+                answer = data != null && data.isValid() ? receiveFlight(data) : "REJECT";
+            } catch (java.net.SocketTimeoutException e) {
+                return; // conexion muda: se cierra
+            } catch (IOException | ClassNotFoundException | RuntimeException e) {
+                answer = "REJECT";
+            }
+            if (answer.equals("REJECT")) {
+                flightsRejected.incrementAndGet();
+                received(NetStatus.REJECT_SENT, "REJECT: mensaje invalido");
+            }
+            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+            out.writeUTF(answer);
+            out.flush();
+            if (answer.equals("REJECT")) {
+                // Cerrar con datos sin leer cortaria la conexion y el REJECT se perderia.
+                socket.shutdownOutput();
+                socket.setSoTimeout(500);
+                socket.getInputStream().readNBytes(65536);
+            }
+        } catch (IOException ignored) {
+            // El emisor se fue; si su vuelo ya se acepto, al reintentar recibira OK sin duplicarse.
+        } finally {
+            connectionThreads.remove(Thread.currentThread());
+            connectionSlots.release();
+        }
+    }
+
+    private void received(NetStatus status, String text) {
+        lastReceived = new NetEvent(status, System.nanoTime(), text);
+    }
+
+    /** OK si se acepta (o ya se habia aceptado antes), WAIT si la pista esta llena. */
+    private String receiveFlight(Airplane.FlightData data) {
         runwayLock.lock();
         try {
+            String flight = data.origin + "-" + data.flightId;
+            if (acceptedFlights.contains(data.uid)) { // repetido: no crea otro avion
+                received(NetStatus.OK_SENT, "OK (repetido) a " + flight);
+                return "OK";
+            }
             if (onRunway.size() >= runwayCapacity) {
                 flightsHeld.incrementAndGet();
-                return null;
+                received(NetStatus.WAIT_SENT, "WAIT a " + flight + ": pista llena");
+                return "WAIT";
             }
             Airplane arriving = new Airplane(data, this);
+            acceptedFlights.add(data.uid);
             onRunway.add(arriving);
             receivedAirplanes.add(arriving);
             flightsReceived.incrementAndGet();
-            runwayChanged.signalAll();
-            return arriving;
+            received(NetStatus.OK_SENT, "OK a " + flight + " (" + data.passengers.length + " pasajeros)");
+            arriving.start(); // antes de responder: si se pierde el OK, la pista no queda apartada
+            return "OK";
         } finally {
             runwayLock.unlock();
         }
@@ -307,36 +404,45 @@ public class ControlTower extends Thread {
     // ===================================================================
     // 5. RED - agente cliente: envia un vuelo y reintenta si le dicen WAIT
     // ===================================================================
-    Thread sendFlight(Airplane.FlightData data, String host, int port) {
-        Thread client = new Thread(() -> transmit(data, host, port),
-                "TorreCliente-" + code + "-" + data.flightId);
+    FutureTask<Delivery> sendFlight(Airplane.FlightData data, String host, int port) {
+        FutureTask<Delivery> task = new FutureTask<>(() -> transmit(data, host, port));
+        Thread client = new Thread(task, "TorreCliente-" + code + "-" + data.flightId);
         synchronized (networkClientThreads) {
             networkClientThreads.add(client);
         }
         client.start();
-        return client;
+        return task;
     }
 
-    private void transmit(Airplane.FlightData data, String host, int port) {
-        while (!Thread.currentThread().isInterrupted()) {
-            try (Socket socket = new Socket(host, port)) {
-                socket.setSoTimeout(5000);
+    private Delivery transmit(Airplane.FlightData data, String host, int port) throws InterruptedException {
+        boolean mayHaveArrived = false; // se envio pero alguna respuesta se perdio
+        int failures = 0;
+        while (true) {
+            boolean written = false;
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT);
+                socket.setSoTimeout(READ_TIMEOUT);
+                written = true; // desde aqui el otro nodo pudo haberlo recibido
                 ObjectOutputStream out = new ObjectOutputStream(socket.getOutputStream());
                 out.writeObject(data);
                 out.flush();
-                if ("OK".equals(new DataInputStream(socket.getInputStream()).readUTF())) {
+                String answer = new DataInputStream(socket.getInputStream()).readUTF();
+                lastSent = answer + " de " + host + ":" + port;
+                if (answer.equals("OK")) {
                     flightsSent.incrementAndGet();
-                    return;
+                    return Delivery.ACCEPTED;
                 }
+                if (!answer.equals("WAIT")) break; // REJECT: reintentar no sirve
+                failures = 0; // WAIT: el nodo vive, solo no hay pista
             } catch (IOException e) {
-                // El otro nodo no responde: se trata igual que un WAIT.
+                mayHaveArrived |= written;
+                lastSent = "Sin respuesta de " + host + ":" + port;
+                if (++failures >= maxFailures) break;
             }
-            try {
-                Thread.sleep(retryMillis);
-            } catch (InterruptedException e) {
-                return;
-            }
+            Thread.sleep(retryMillis);
         }
+        (mayHaveArrived ? flightsUnconfirmed : flightsFailed).incrementAndGet();
+        return mayHaveArrived ? Delivery.UNCONFIRMED : Delivery.FAILED;
     }
 
     public void shutdown() {
@@ -374,6 +480,41 @@ public class ControlTower extends Thread {
     public int getFlightsSent() { return flightsSent.get(); }
     public int getFlightsReceived() { return flightsReceived.get(); }
     public int getFlightsHeld() { return flightsHeld.get(); }
+    public int getFlightsFailed() { return flightsFailed.get(); }
+    public int getFlightsUnconfirmed() { return flightsUnconfirmed.get(); }
+
+    /** Avisa a la ventana de cada pasajero que revive en este nodo, para que salga en las tablas. */
+    public void setArrivalListener(Consumer<Client> listener) { arrivalListener = listener; }
+    void passengerArrived(Client client) { arrivalListener.accept(client); }
+
+    /** OK, WAIT y REJECT duran milisegundos: se dejan visibles un momento para los tableros. */
+    public NetStatus getNetStatus() {
+        if (!isListening()) return NetStatus.STOPPED;
+        NetEvent e = lastReceived;
+        if (e != null && System.nanoTime() - e.nanos() < EVENT_VISIBLE_NANOS) return e.status();
+        return connectionThreads.isEmpty() ? NetStatus.LISTENING : NetStatus.RECEIVING;
+    }
+
+    public String getLastReceivedText() {
+        NetEvent e = lastReceived;
+        return e == null ? "Sin vuelos entrantes" : e.text();
+    }
+    public String getLastSentText() { return lastSent; }
+    public int getFlightsRejected() { return flightsRejected.get(); }
+
+    public int getActiveSends() {
+        synchronized (networkClientThreads) {
+            return (int) networkClientThreads.stream().filter(Thread::isAlive).count();
+        }
+    }
+
+    public List<Airplane> getRunwaySnapshot() {
+        runwayLock.lock();
+        try { return new ArrayList<>(onRunway); } finally { runwayLock.unlock(); }
+    }
+
+    /** true mientras el hilo TorreServidor siga atendiendo conexiones. */
+    public boolean isListening() { return serverThread != null && serverThread.isAlive(); }
 
     public List<Airplane> getReceivedAirplanes() {
         runwayLock.lock();
@@ -384,6 +525,7 @@ public class ControlTower extends Thread {
     public List<Thread> getNetworkThreads() {
         List<Thread> list = new ArrayList<>();
         if (serverThread != null) list.add(serverThread);
+        list.addAll(connectionThreads);
         synchronized (networkClientThreads) {
             list.addAll(networkClientThreads);
         }

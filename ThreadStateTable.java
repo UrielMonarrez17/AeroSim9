@@ -15,30 +15,26 @@ public class ThreadStateTable extends Tabla {
     private final List<Police> police;
     private final List<Airplane> localAirplanes;
     private final ControlTower localTower;
-    private final ControlTower remoteTower;
 
     // Conexion con los agentes
     public ThreadStateTable(List<Client> clients, List<Police> police, List<Airplane> localAirplanes,
-            ControlTower localTower, ControlTower remoteTower,
+            ControlTower localTower,
             int x, int y, int width, int height) {
         super(TITLE, HEADERS, x, y, width, height, 150);
         this.clients = clients;
         this.police = police;
         this.localAirplanes = localAirplanes;
         this.localTower = localTower;
-        this.remoteTower = remoteTower;
     }
 
     // Conteo de estados por tipo de agente
     @Override
     protected List<Object[]> buildRows() {
         List<Airplane> allPlanes = new ArrayList<>(localAirplanes);
-        allPlanes.addAll(remoteTower.getReceivedAirplanes());
+        allPlanes.addAll(localTower.getReceivedAirplanes());
 
         List<Thread> distributedThreads = new ArrayList<>();
-        distributedThreads.add(remoteTower);
         distributedThreads.addAll(localTower.getNetworkThreads());
-        distributedThreads.addAll(remoteTower.getNetworkThreads());
 
         List<Object[]> rows = new ArrayList<>();
         rows.add(buildRow("Agente Cliente", clients));

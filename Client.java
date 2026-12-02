@@ -38,6 +38,16 @@ public class Client extends Thread {
         this.terrorist = Objects.requireNonNull(random).nextDouble() < TERRORIST_PROBABILITY;
     }
 
+    /** Pasajero que revive en este nodo: llego a bordo de un avion desde otro servidor. */
+    Client(String name, boolean terrorist, ControlTower tower) {
+        super(name);
+        this.security = null; // ya paso seguridad en su aeropuerto de origen
+        this.tower = Objects.requireNonNull(tower);
+        this.waitingMillis = 0;
+        this.terrorist = terrorist;
+        this.status = Status.FLYING;
+    }
+
     public boolean isTerrorist() { return terrorist; }
     public Status getStatus() { return status; }
 
@@ -46,12 +56,17 @@ public class Client extends Thread {
     @Override
     public void run() {
         try {
+            if (security == null) {
+                tower.awaitLanding(this);
+                return;
+            }
             security.enter(this);
             Thread.sleep(waitingMillis);
             security.finishWaiting(this);
             if (tower != null && status == Status.READY_TO_BOARD) tower.board(this);
         } catch (InterruptedException e) {
-            security.cancel(this);
+            if (security != null) security.cancel(this);
+            else changeStatus(Status.CANCELLED);
             if (tower != null) tower.cancel(this);
             Thread.currentThread().interrupt();
         }
