@@ -230,7 +230,7 @@ public class Window extends JFrame {
 
         // Ventana de Simulacion Grafica
         simulatorCanvas = new SimulatorInterface();
-        simulatorCanvas.bindSimulation(securityArea, localTower, remoteTower, allClients, allPolice, allAirplanes);
+        simulatorCanvas.bindSimulation(securityArea, localTower, allClients, allPolice, allAirplanes);
         updateClockLabel();
         simulatorCanvas.startCanvasWindowThread(
                 5, 5, leftW, scrH,
