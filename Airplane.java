@@ -50,10 +50,12 @@ public class Airplane extends Thread {
 
     private final int id;
     private final ControlTower tower;
-    private final int seats;
-    private final long loadTimeoutMillis, flightMillis;
-    private final Supplier<InetSocketAddress> route; // destino de cada vuelo; null = local
-    private final boolean inService; // true = hace vuelos hasta que se cierre la simulacion
+    private int seats;
+    private long loadTimeoutMillis;
+    private final long flightMillis;
+    private Supplier<InetSocketAddress> route; // destino de cada vuelo; null = local
+    private boolean inService; // true = hace vuelos hasta que se cierre la simulacion
+    private boolean migratedOut = false;
     private final FlightData arriving; // != null = vuelo que llego por la red
     private final List<Client> passengers = new CopyOnWriteArrayList<>();
     private volatile int passengerCount;
@@ -92,7 +94,11 @@ public class Airplane extends Thread {
 
     /** Avion que llega de otro nodo; la torre ya le aparto lugar en la pista. */
     Airplane(FlightData data, ControlTower tower) {
-        super("Avion-" + data.origin + "-" + data.flightId);
+        this(data, tower, "Avion-" + data.origin + "-" + data.flightId);
+    }
+
+    Airplane(FlightData data, ControlTower tower, String threadName) {
+        super(threadName);
         this.id = data.flightId;
         this.tower = tower;
         this.seats = data.passengers.length;
@@ -142,6 +148,7 @@ public class Airplane extends Thread {
             InetSocketAddress dest = route.get();
             if (dest == null) flyLocal();
             else flyRemote(dest);
+            if (migratedOut) break;
             if (inService) clearSeats();
         } while (inService);
     }
@@ -177,6 +184,14 @@ public class Airplane extends Thread {
         }
         tower.updatePassengers(passengers, result == ControlTower.Delivery.FAILED
                 ? Client.Status.CANCELLED : Client.Status.TRANSFERRED);
+        if (result == ControlTower.Delivery.ACCEPTED && tower.isMigrationEnabled()) {
+            migratedOut = true;
+            clearSeats();
+            finalStatus = Status.FINISHED;
+            status = Status.FINISHED;
+            tower.airplaneMigratedOut(this);
+            return;
+        }
         if (inService) {
             clearSeats();
             status = Status.RETURNING; // en el otro nodo aterriza y desembarca, y luego vuelve a su base
@@ -219,6 +234,15 @@ public class Airplane extends Thread {
             tower.passengerArrived(c);
         }
         land();
+        if (tower.isMigrationEnabled()) {
+            tower.leaveRunway(this);
+            clearSeats();
+            this.seats = tower.getMigrationSeats();
+            this.loadTimeoutMillis = tower.getMigrationLoadMillis();
+            this.route = tower.getMigrationRoute();
+            this.inService = true;
+            operate();
+        }
     }
 
     private void land() throws InterruptedException {

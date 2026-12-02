@@ -10,8 +10,10 @@ import java.net.Socket;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +23,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * Agente Torre de Control. Cada recurso compartido tiene su propio cerrojo:
@@ -71,6 +76,7 @@ public class ControlTower extends Thread {
     private final Set<Thread> connectionThreads = ConcurrentHashMap.newKeySet();
     private final Semaphore connectionSlots = new Semaphore(MAX_CONNECTIONS);
     private final Set<String> acceptedFlights = new HashSet<>(); // protegido por runwayLock
+    private final Map<String, Integer> arrivingNameCounts = new HashMap<>(); // protegido por runwayLock
     private final int maxFailures;
     private final AtomicInteger flightsSent = new AtomicInteger();
     private final AtomicInteger flightsReceived = new AtomicInteger();
@@ -82,6 +88,11 @@ public class ControlTower extends Thread {
     private volatile NetEvent lastReceived = null;
     private volatile String lastSent = "Sin envios";
     private volatile Consumer<Client> arrivalListener = c -> { };
+    private volatile boolean migrationEnabled = false;
+    private volatile IntSupplier migrationSeatsSupplier = () -> 1;
+    private volatile LongSupplier migrationLoadSupplier = () -> 0L;
+    private volatile Supplier<InetSocketAddress> migrationRouteSupplier = () -> null;
+    private volatile Consumer<Airplane> planeMigratedOutListener = p -> { };
 
     public ControlTower(String code, int runwayCapacity, long coordinationMillis,
                         long bridgeMillis, long retryMillis) {
@@ -388,7 +399,9 @@ public class ControlTower extends Thread {
                 received(NetStatus.WAIT_SENT, "WAIT a " + flight + ": pista llena");
                 return "WAIT";
             }
-            Airplane arriving = new Airplane(data, this);
+            int seq = arrivingNameCounts.merge(flight, 1, Integer::sum);
+            String planeName = "Avion-" + flight + (seq > 1 ? "#" + seq : "");
+            Airplane arriving = new Airplane(data, this, planeName);
             acceptedFlights.add(data.uid);
             onRunway.add(arriving);
             receivedAirplanes.add(arriving);
@@ -520,6 +533,32 @@ public class ControlTower extends Thread {
         runwayLock.lock();
         try { return new ArrayList<>(receivedAirplanes); }
         finally { runwayLock.unlock(); }
+    }
+
+    /** Activa transferencia real entre nodos para Window: al aceptarse sale del origen y queda activo en destino. */
+    public void enableAirplaneMigration(IntSupplier seatsSupplier, LongSupplier loadMillisSupplier,
+                                        Supplier<InetSocketAddress> routeSupplier,
+                                        Consumer<Airplane> onMigratedOut) {
+        this.migrationSeatsSupplier = seatsSupplier != null ? seatsSupplier : () -> 1;
+        this.migrationLoadSupplier = loadMillisSupplier != null ? loadMillisSupplier : () -> 0L;
+        this.migrationRouteSupplier = routeSupplier != null ? routeSupplier : () -> null;
+        this.planeMigratedOutListener = onMigratedOut != null ? onMigratedOut : p -> { };
+        this.migrationEnabled = true;
+    }
+
+    boolean isMigrationEnabled() { return migrationEnabled; }
+    int getMigrationSeats() { return Math.max(1, Math.min(Airplane.MAX_SEATS, migrationSeatsSupplier.getAsInt())); }
+    long getMigrationLoadMillis() { return Math.max(0L, migrationLoadSupplier.getAsLong()); }
+    Supplier<InetSocketAddress> getMigrationRoute() { return migrationRouteSupplier; }
+
+    void airplaneMigratedOut(Airplane plane) {
+        runwayLock.lock();
+        try {
+            receivedAirplanes.remove(plane);
+        } finally {
+            runwayLock.unlock();
+        }
+        planeMigratedOutListener.accept(plane);
     }
 
     public List<Thread> getNetworkThreads() {

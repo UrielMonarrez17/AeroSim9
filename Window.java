@@ -219,6 +219,12 @@ public class Window extends JFrame {
         localTower = new ControlTower(nodeName, SimConfig.TOWER_RUNWAY.getValue(),
                 SimConfig.TOWER_COORD_MS.getValue(), SimConfig.BRIDGE_CROSSING_MS.getValue(),
                 SimConfig.NETWORK_RETRY_MS.getValue(), SimConfig.NETWORK_MAX_FAILURES.getValue());
+        localTower.enableAirplaneMigration(
+                SimConfig.AIRPLANE_SEATS::getValue,
+                SimConfig.AIRPLANE_LOAD_MS::getValue,
+                this::nextDestination,
+                allAirplanes::remove
+        );
         localTower.setArrivalListener(allClients::add); // pasajeros que reviven aqui
         localTower.startServer(SimConfig.NODE_PORT.getValue()); // si el puerto falla, no arranca nada
         localTower.start();

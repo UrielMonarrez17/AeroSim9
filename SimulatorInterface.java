@@ -25,9 +25,11 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -1678,6 +1680,16 @@ public class SimulatorInterface extends Canvas implements Runnable {
             allPlanes.addAll(localTower.getReceivedAirplanes());
         }
 
+        Set<String> activePlaneKeys = new HashSet<>();
+        for (Airplane plane : allPlanes) {
+            if (!plane.isDone()) {
+                activePlaneKeys.add(plane.getName());
+            }
+        }
+        planeProgress.keySet().retainAll(activePlaneKeys);
+        planeAngles.keySet().retainAll(activePlaneKeys);
+        agentPositions.keySet().removeIf(k -> k.startsWith("Avion-") && !activePlaneKeys.contains(k));
+
         int dockCx = L.jetwayX + L.jetwayW / 2;
         int dockCy = L.taxiwayY + 24;
         int runwayCy = L.runwayY + L.runwayH / 2;
@@ -1703,17 +1715,20 @@ public class SimulatorInterface extends Canvas implements Runnable {
             boolean radioWithTower = false;
 
             if (st == Airplane.Status.PARKED) {
+                planeProgress.remove(key);
                 targetX = L.remoteX + L.remoteW + 30 + parkedIdx * 68;
                 targetY = L.apronEndY - 12;
                 targetAngle = (float) (-Math.PI / 2);
                 scale = 0.85f;
                 parkedIdx++;
             } else if (st == Airplane.Status.WAITING_RUNWAY) {
+                planeProgress.remove(key);
                 targetX = L.remoteX + L.remoteW + 58 + waitPlaneIdx * 92;
                 targetY = L.taxiwayY + 24;
                 targetAngle = 0f;
                 waitPlaneIdx++;
             } else if (st == Airplane.Status.LOADING) {
+                planeProgress.remove(key);
                 targetX = dockCx - loadingIdx * 108;
                 targetY = dockCy;
                 targetAngle = 0f;
